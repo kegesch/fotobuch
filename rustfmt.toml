@@ -1,0 +1,10 @@
+# Nur STABLE-Optionen. Keine nightly-only Flags (imports_granularity, group_imports, ...),
+# damit `cargo fmt --all -- --check` ueberall auf Rust stable laeuft.
+edition = "2021"
+max_width = 100
+tab_spaces = 4
+newline_style = "Unix"
+use_field_init_shorthand = true
+use_try_shorthand = true
+reorder_imports = true
+reorder_modules = true

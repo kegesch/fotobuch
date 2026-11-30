@@ -1,0 +1,139 @@
+# SETUP.md — Toolchain
+
+> Ergänzt [`PLAN.md`](../PLAN.md) Kapitel 0 und [`VALIDATION.md`](VALIDATION.md) L0.
+
+## 0. Verifizierter Stand dieser Maschine (2026-11-30)
+
+| Komponente | Version / Pfad | Status |
+|---|---|---|
+| Rust | **1.100.1**, `stable-x86_64-pc-windows-gnu` (Default), rustfmt 1.11.0, clippy 0.1.100 | ✅ installiert |
+| MSVC-Toolchain | `stable-x86_64-pc-windows-msvc` | ⚠️ ebenfalls installiert, aber **nicht Default** (kein `link.exe` vorhanden) |
+| Linker | **MinGW-WinLibs 16.2.0** (`gcc.exe`, `ar.exe`, `dlltool.exe`) via scoop | ✅ installiert |
+| `cargo-deny` | **0.22.2**, vorkompiliertes Windows-Binary mit SHA256-Prüfung in `~/.cargo/bin/` | ✅ installiert |
+| `just` | — | ❌ nicht installiert (optional, Komfort) |
+| Python | nur Microsoft-Store-Stub | ❌ **fehlt** ⇒ L2-Oracle bis M3b `nicht verfügbar` |
+| `cewe2pdf` / `pdfinfo` | — | ❌ fehlt (erst ab M3b nötig) |
+| dm-Template | — | ❌ menschlich anzulegen (ab M3a) |
+
+**Warum GNU statt MSVC:** Auf dem Rechner ist kein Visual Studio / Windows SDK vorhanden,
+also kein `link.exe` und keine `kernel32.lib`. Statt 2–3 GB Build Tools zu installieren, wurde
+`mingw-winlibs` (~106 MB) + die Rust-GNU-Toolchain verwendet. `cargo test` linkt damit sauber.
+Ein normales neues Terminal findet alles über den User-PATH; die **Agent-Shell hat ein gecachtes
+PATH**, deshalb gibt es `scripts/l0.ps1`.
+
+```powershell
+powershell -NoProfile -File scripts/l0.ps1
+# L0 fmt=0 clippy=0 test=0 deny=0  ->  L0 GRUEN
+```
+
+`rustfmt` und `clippy` mussten dabei einmal an die echte Toolchain-Version angepasst werden
+(`unused = { level = "warn", priority = -1 }` wegen `clippy::lint_groups_priority`,
+`#[allow(clippy::missing_const_for_fn)]` nur für das leere M−1-`main`) — die Regeln selbst
+bleiben unverändert streng.
+
+---
+
+## 1. Rust (zwingend, vor M0)
+
+```powershell
+winget install --id Rustlang.Rustup -e --accept-package-agreements --accept-source-agreements --silent
+# Neue Shell oeffnen:
+rustc --version          # >= 1.85.0
+cargo --version
+rustfmt --version
+cargo clippy --version
+```
+
+Rust stable, Edition 2021, MSRV `1.85.0` (festgeschrieben in `Cargo.toml` und `clippy.toml`).
+**Kein Nightly** — alle `rustfmt`/Clippy-Optionen sind bewusst stable-only.
+
+## 2. Linker (Windows ohne Visual Studio)
+
+```powershell
+scoop install mingw-winlibs
+$env:PATH = "$HOME\.cargo\bin;$HOME\scoop\apps\mingw-winlibs\current\bin;$HOME\scoop\shims;$env:PATH"
+rustup toolchain install stable-x86_64-pc-windows-gnu --profile minimal --component rustfmt --component clippy
+rustup default stable-x86_64-pc-windows-gnu
+gcc --version
+rustup show          # active toolchain: stable-x86_64-pc-windows-gnu
+```
+
+**Alternative (schwerer):** `winget install Microsoft.VisualStudio.2022.BuildTools` mit
+`Microsoft.VisualStudio.Workload.VCTools` → dann kann die msvc-Toolchain Default bleiben.
+
+## 3. `cargo-deny` (L0-Lizenzcheck)
+
+```powershell
+# Variante A: vorkompiliert (schnell, hier verwendet)
+# https://github.com/EmbarkStudios/cargo-deny/releases -> *-x86_64-pc-windows-msvc.tar.gz
+# SHA256 gegen .sha256-Asset pruefen, cargo-deny.exe nach ~/.cargo/bin/ kopieren
+
+# Variante B: aus Quellen
+cargo install cargo-deny --locked
+
+cargo deny --version
+```
+
+Wenn nicht installiert: im Task-Report `cargo deny check: nicht verfügbar` vermerken. Die
+Lizenz-Allowlist greift zusätzlich im CI-Job `licenses`. Hinweis: `deny.toml` setzt
+`unused-allowed-license = "allow"`, solange das Projekt noch keine Dependencies hat.
+
+## 4. `just` (optional, Komfort)
+
+```powershell
+winget install --id Casey.Just -e
+just --version
+# just check  ==  die vier Cargo-Kommandos
+# just l0     ==  powershell -NoProfile -File scripts/l0.ps1
+```
+
+Ohne `just` einfach `scripts/l0.ps1` oder die vier Cargo-Kommandos direkt ausführen.
+
+## 5. Python + `cewe2pdf` (nur für das L2-Oracle, ab M3b)
+
+> ⚠️ `C:\Users\mail\AppData\Local\Microsoft\WindowsApps\python.exe` ist nur der
+> **Microsoft-Store-Stub** und kein lauffähiges Python. Alias deaktivieren und Python 3.12
+> installieren — oder bewusst auf das Oracle verzichten und `nicht verfügbar` protokollieren.
+
+```powershell
+winget install --id Python.Python.3.12 -e
+python --version           # muss eine echte Version liefern, keine Store-Meldung
+
+git clone https://github.com/bash0/cewe2pdf.git C:\tools\cewe2pdf
+python -m pip install -r C:\tools\cewe2pdf\requirements-pinned.txt
+# Windows: GTK3-Runtime fuer CairoSVG (siehe cewe2pdf README)
+```
+
+`cewe2pdf` ist **GPL-3.0** und wird **ausschließlich als externer Prozess** aufgerufen — niemals
+als Crate-Dependency, niemals Code kopieren (`deny.toml` sperrt GPL/AGPL ab).
+
+Optional für die Seitenzahlprüfung: `poppler` (`pdfinfo`) oder `qpdf --show-npages`.
+
+## 6. dm-Template (ab M3a, menschlich)
+
+Einmalig in **dm Fotowelt 8.1.3** ein leeres Buch im Zielprodukt/-format anlegen und als
+`.mcfx` speichern. Pfad in den App-Settings setzen. Templates liegen lokal unter `templates/`
+und sind in `.gitignore` — sie werden **nie eingecheckt** (dm-spezifischer Artikelkatalog).
+
+## 7. Verifikation — L0 muss echt grün sein
+
+```powershell
+powershell -NoProfile -File scripts/l0.ps1
+Write-Output "exit=$LASTEXITCODE"
+```
+
+**`L0 GRUEN` / exit 0** ⇒ M−1 abgeschlossen, M0 darf beginnen. Jeder andere Wert (oder
+„Befehl nicht gefunden") ⇒ Setup unvollständig, im Report als `nicht verfügbar` führen.
+
+## 8. Reihenfolge der Meilenstein-Abhängigkeiten
+
+```
+docs/SETUP.md (Rust + Linker + cargo-deny gruen)   <-- hier: erledigt
+   └── M−1: scripts/l0.ps1 -> L0 GRUEN              <-- hier: erledigt
+         └── M0 Walking Skeleton
+               └── M1 Layout + Preview (L1 Golden)
+                     └── M2 Pagination
+                           └── M3a Template-Probe (L3, braucht dm + Template)
+                                 └── M3b Export (L2 + Oracle, braucht Python/cewe2pdf)
+                                       └── M4 Politur
+```

@@ -1,0 +1,54 @@
+[workspace]
+resolver = "2"
+
+[package]
+name = "fotobuch"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85.0"
+license = "MIT OR Apache-2.0"
+publish = false
+description = "Sektionsbasierter Fotobuch-Generator mit dm/CEWE .mcfx-Export"
+
+[lints]
+workspace = true
+
+[dependencies]
+# M-1: bewusst leer. Dependencies kommen Slice fuer Slice, NIE auf Vorrat.
+# Vor jeder neuen Dependency: `cargo deny check` (siehe deny.toml / AGENTS.md §8).
+
+# ---------------------------------------------------------------------------
+# Zentrale Lint-Policy. Gilt fuer alle Workspace-Mitglieder.
+# Einzelregeln (priority 0) ueberschreiben die Gruppen (priority -1).
+# ---------------------------------------------------------------------------
+[workspace.lints.rust]
+unsafe_code = "forbid"
+# Lint-GRUPPE braucht eine niedrigere Prioritaet als Einzelregeln, sonst
+# clippy::lint_groups_priority (siehe Rust 1.100).
+unused = { level = "warn", priority = -1 }
+missing_debug_implementations = "warn"
+
+[workspace.lints.clippy]
+all      = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+nursery  = { level = "warn", priority = -1 }
+
+# Harte Verbote im Nicht-Test-Code (Ausnahme im Crate-Root, siehe src/main.rs)
+unwrap_used   = "deny"
+expect_used   = "deny"
+panic         = "deny"
+dbg_macro     = "deny"
+unimplemented = "deny"
+todo          = "warn"
+
+# Wir rechnen in f64-Millimetern: nie direkt gleich vergleichen.
+float_cmp     = "warn"
+must_use_candidate = "warn"
+
+# Kuratierte Ausnahmen - jede mit Grund, damit die Policy nicht verwassert:
+module_name_repetitions = "allow" # slices::sections::Section ist in VSA gewollt
+similar_names           = "allow" # left/right/rect bleiben so lesbar
+struct_field_names      = "allow" # rect_mm, gap_mm, gutter_mm
+too_many_lines          = "allow" # Solver-Funktionen
+missing_errors_doc      = "allow" # pedantic: kein Doc-Zwang pro Result
+missing_panics_doc      = "allow"

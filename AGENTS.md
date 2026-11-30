@@ -1,0 +1,178 @@
+# AGENTS.md — Verbindliche Arbeitsregeln für dieses Repo
+
+> Lies zuerst [`PLAN.md`](PLAN.md) (Kapitel 0 = Setup & Validierung) und
+> [`docs/VALIDATION.md`](docs/VALIDATION.md). Bei Widerspruch gilt: **dieses Dokument** >
+> `PLAN.md` > Kommentare im Code.
+
+> **Windows:** case-insensitive Dateisystem ⇒ es gibt **nur diese eine** `AGENTS.md`.
+> Keine `agents.md` anlegen (Kollision).
+
+---
+
+## 1. Was hier gebaut wird
+
+Eine schlanke **Rust-Desktop-App** (egui/eframe), die Fotobücher als **dm/CEWE `.mcfx`**
+erzeugt. Ablauf: Sektionen anlegen → Bilder von der Platte wählen → Reihenfolge (Bilder und
+Sektionen) → Seitenanzahl pro Sektion → Gewicht pro Bild (`Groß / Mittel / Klein / Sehr klein`)
+→ automatische Anordnung → Preview → `.mcfx`-Export.
+
+Architektur: **Vertical Slice Architecture**. Entscheidungen: Einzelblatt als Seiteneinheit,
+nur `.mcfx`, egui, neue App (MIT/Apache-2.0).
+
+## 2. Harte Verben — NIEMALS tun
+
+- ❌ **Kein Cropping und kein Strecken.** Fotos behalten ihr natives Seitenverhältnis; der Rest
+  des Slots bleibt weiß. Genau das ist der „klassische Look mit weißen Abständen".
+- ❌ Keine Texte, Überschriften, Hintergründe, Cliparts, Rahmen, Schatten, Masken,
+  TextArt oder alternative Layout-Modi.
+- ❌ Kein `.mcf` / `.xmcf`-Legacy-Export, kein PDF-Export, keine QLayout-Interop.
+- ❌ **Cover-, Spine- und `bundlesize`-Geometrie des Templates nicht anfassen.** `bundlesize`
+  bleibt ganzzahlig und hashgleich zum Template.
+- ❌ **Keinen Code aus `EddyXorb/fotobuch` (AGPL-3.0) oder `coolmast/storyprism` (keine Lizenz)
+  kopieren oder als Dependency einbinden.** Ideen/Paper (Fan 2012) und QLayout (MIT) sind okay;
+  beides wird in Rust neu implementiert. `deny.toml` sperrt AGPL/GPL zusätzlich ab.
+- ❌ Keine `unsafe`-Blöcke, kein `unwrap()`/`expect()`/`panic!()`/`dbg!()` im Nicht-Test-Code.
+- ❌ Keine neuen Abhängigkeiten „auf Vorrat". Nur Slice für Slice, und davor `cargo deny check`.
+- ❌ Keine Nightly-Features oder nightly-only `rustfmt`-Optionen.
+- ❌ Nicht raten, wenn `docs/MCFX_SPEC.md` widerspricht: erst Spec + Probe korrigieren.
+
+## 3. Architektur-Regeln (VSA)
+
+```
+src/main.rs        Composition Root: eframe-App, Slice-Registry, Event-Bus
+src/kernel/        NUR: Domain-Typen, Units, Ids, Event-Typen, AppState
+src/slices/<name>/ ui.rs · use_case.rs · store.rs · mod.rs · tests/
+```
+
+1. `kernel/` **minimal** halten. Jeder neue Typ dort braucht eine Begründung im PR.
+2. Ein Slice besitzt **seine eigene UI + Logik + Persistenz + Tests**. Kein globaler
+   `services/`, `repositories/`, `controllers/`-Layer.
+3. **Keine direkten Imports zwischen Slices.** `use crate::slices::other::…` ist verboten und
+   wird von `tests/slice_boundaries.rs` erkannt. Kommunikation nur über `kernel`-Events und
+   den gemeinsamen `AppState`.
+4. Keine globale `utils/`. Thumbnails gehören zu `photos/` bzw. `preview/`, XML-Hilfen zu
+   `export_cewe/`.
+5. `LayoutPlan` ist der **einzige Vertrag**: `layout` erzeugt ihn, `preview` und `export_cewe`
+   lesen ihn. Nie ein zweites, „ähnliches" Layout-Modell bauen.
+6. Events werden in `main.rs` aus einer `VecDeque` gedraint. Kein Async-Framework; nur
+   `std::thread` + `mpsc` für Thumbnails/GA.
+
+## 4. Einheiten & Code-Disziplin
+
+- **Domain rechnet in mm (`f64`)**. Die Umrechnung `× 10` in 0,1-mm-CEWE-Einheiten passiert
+  **ausschließlich** in `slices/export_cewe/page_mapper.rs`.
+- Float-Vergleiche immer mit ε (`clippy::float_cmp = warn`).
+- `Weight`-Ratios: `Large 5.0 / Medium 3.0 / Small 1.0 / Tiny 0.5`, konfigurierbar in `Settings`.
+- `gutter_mm` (Innenrand zur Falz) ist ein eigener Wert, nicht identisch mit `margin_mm`.
+- Jede reverse-engineerte Format-Annahme bekommt `// SPEC-07: …` mit Verweis auf
+  `docs/MCFX_SPEC.md`. Ohne SPEC-Kommentar keine Format-Logik.
+- Rust stable, Edition 2021, MSRV 1.85.0. Formatierung via `cargo fmt` (Unix-LF, siehe
+  `.gitattributes`).
+- Test-Ausnahme für `unwrap`/`expect`/`panic` ausschließlich über
+  `#![cfg_attr(test, allow(clippy::unwrap_used, clippy::expect_used, clippy::panic))]` im
+  Crate-Root.
+
+## 5. Format-Arbeit
+
+`docs/MCFX_SPEC.md` ist die Quelle der Wahrheit für alles, was CEWE betrifft. Jede Annahme dort
+hat eine ID (`SPEC-01` …), eine Quelle und einen Confidence-Grad
+(`verified` / `reported` / `inferred`).
+
+- `reported`/`inferred` ⇒ **muss** durch die L3-Probe (`M3a`) bestätigt werden, bevor Export-Code
+  darauf baut.
+- Neue Erkenntnis ⇒ zuerst `docs/MCFX_SPEC.md` aktualisieren (mit Quelle + Datum), dann Code.
+- Das dm-Template (`*.mcfx`) ist eine **lokale Nutzerdatei** und wird nie eingecheckt.
+
+## 6. Definition of Done — Validierung
+
+Ausführlich in [`docs/VALIDATION.md`](docs/VALIDATION.md). Kurzfassung:
+
+### L0 — bei JEDEM Task (immer selbst ausführen)
+```bash
+cargo fmt --all -- --check
+cargo clippy --all-targets --all-features -- -D warnings
+cargo test --all-targets
+cargo deny check        # falls nicht installiert: explizit als "nicht verfügbar" vermerken
+```
+(`just check` = dasselbe.) `cargo test` enthält den VSA-Grenzen-Test.
+
+**Fehlende Toolchain:** Wenn `cargo --version` (oder `python` für das L2-Oracle) fehlschlägt,
+ist L0 **`nicht verfügbar`** und **kein Task darf als Done markiert werden**. Melde das explizit,
+installiere nichts ohne Rückfrage und simuliere niemals ein grünes Ergebnis.
+Installationsschritte: [`docs/SETUP.md`](docs/SETUP.md).
+
+**Kanonischer L0-Befehl in dieser Umgebung:**
+```powershell
+powershell -NoProfile -File scripts/l0.ps1
+```
+Die Agent-Shell startet mit einem **gecachten PATH**; `cargo`/`gcc`/`cargo-deny` sind im
+User-PATH, aber nicht automatisch im Prozess-PATH. Das Skript setzt ihn selbst und meldet
+`L0 GRUEN` oder bricht mit Exit ≠ 0 ab. Die vier nackten Cargo-Kommandos funktionieren in
+einem normalen neuen Terminal ebenfalls.
+
+**Stand 2026-11-30:** Rust 1.100.1 (`stable-x86_64-pc-windows-gnu`), MinGW-WinLibs 16.2,
+cargo-deny 0.22.2 installiert → L0 grün. **Python / `cewe2pdf` fehlen** ⇒ L2-Oracle bis M3b
+`nicht verfügbar`.
+
+### L1 — Layout/Preview-Tasks
+Golden-Tests mit festem Seed, Invarianten: keine Überlappung, Rects innerhalb
+`margin_mm`/`gutter_mm`, Abstände ≥ `gap_mm − ε`, Aspect Ratio erhalten, Reihenfolge erhalten,
+Gewichtsflächen within tolerance.
+
+### L2 — Export-Tasks
+`cargo test --test export_roundtrip` + `mcfx-check`: Schema, `application_id`,
+`data.mcf`/`folderid.xml`, **Hashgleichheit der Produktfelder mit dem Template**,
+ganzzahliges `bundlesize`, `normalpages`/`totalpages`, `pagenr`-Sequenz, Koordinaten,
+`safecontainer`-Verweise → BLOBs → gültige JPEG/PNG, XML-Snapshot.
+
+**Externes Orakel** (headless, agent-ausführbar): `cewe2pdf.py buch.mcfx` muss mit Exit 0 ein PDF
+erzeugen, `pdfinfo`/`qpdf --show-npages` muss eine plausible Seitenzahl liefern; `mcfxextract`
+dient als zweiter unabhängiger Reader. `cewe2pdf` ist **nur ein externer Prozess**, keine
+Dependency (GPL-3.0 bleibt damit außen vor).
+
+### L3 — Template-Probe (M3a)
+Agent erzeugt `validation/probe/kalibrierung.mcfx` + `probe_expected.toml`. Ein Mensch öffnet es
+in dm Fotowelt 8.1.3 und füllt `validation/probe_result.toml`. Agent fährt
+`cargo test --test probe_consistency`.
+
+### L4 — nicht agent-prüfbar
+Druckqualität, Farben, dm-Auflösungswarnungen, Bestell-Upload, Reklamation → „menschliche
+Abnahme", **nie** in ein automatisiertes „Done" aufnehmen.
+
+## 7. Anti-Halluzinations-Regeln (sehr wichtig)
+
+1. **Die dm/CEWE-App hat keinen bekannten CLI-/Headless-/`--validate`-Modus.** Du kannst sie
+   nicht selbst öffnen. Behaupte niemals „dm öffnet das Projekt", „bei dm validiert" oder
+   „bestellbar", es sei denn `validation/probe_result.toml` existiert mit `opened = true` **und**
+   `carrier_confirmed = true` und `cargo test --test probe_consistency` ist grün.
+2. Ein fehlendes Oracle (`cewe2pdf` / `pdfinfo` nicht installiert) wird als
+   **„nicht verfügbar"** protokolliert — **niemals** als „bestanden" simuliert oder übergangen.
+3. Kein Task gilt als Done, solange ein Pflichtcheck fehlt. „Sieht gut aus" ist kein Check.
+4. Jeder Task/Commit/PR nennt die **exakt ausgeführten Kommandos inkl. Exit-Codes**.
+5. Bei unklarer Format-Lage: **Probe bauen**, nicht raten. Unsicherheit explizit benennen.
+
+## 8. Abhängigkeiten & Lizenzen
+
+- Vor jeder neuen Dependency: `cargo deny check` (Lizenzen, Advisories, Sources).
+- `deny.toml` erlaubt **kein** AGPL/GPL. Neue Lizenz ⇒ `deny.toml` ändern **und** im PR begründen.
+- Templates, `*.foto.json`, generierte `.mcfx`/PDFs und `target/` sind in `.gitignore`.
+
+## 9. Meilenstein-Regeln
+
+| Milestone | Erst erlaubt, wenn |
+|---|---|
+| M0 | M−1-Setup `just check` grün |
+| M1 | M0 JSON-Roundtrip-Test grün |
+| M2 | M1 Golden-Tests grün |
+| M3a | M2 komplett; eigenes Kalibrierungsbuch erzeugbar |
+| **M3b** | **L3-Probe bestanden** — sonst KEIN Export-Code, der „dm-kompatibel" behauptet |
+| M4 | M3b `mcfx-check` + Oracle grün |
+
+Arbeite **einen Slice zu Ende**, bevor du den nächsten beginnst. Jeder Meilenstein ist ein
+lauffähiger Vertical Slice (UI → Domain → Persistenz/Export), kein halbes Fundament.
+
+## 10. Kommunikation
+
+- Antworte auf Deutsch.
+- Nenne Dateipfade immer relativ zum Repo-Root.
+- Bei Abweichungen von diesem Dokument: erst nachfragen, nicht „pragmatisch" umgehen.

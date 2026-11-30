@@ -1,0 +1,38 @@
+# L3-Probe: Erwartung. Vom Agenten erzeugt/gefuellt (M3a), eingecheckt.
+# Gegenstueck: validation/probe_result.toml (vom Menschen nach dm-Oeffnen gefuellt).
+# Vergleich: cargo test --test probe_consistency
+
+[probe]
+purpose = "Seitenzuordnung Einzelblatt -> CEWE-Spread verifizieren"
+generated_by = "M3a"
+page_unit = "Einzelblatt"
+page_count = 6
+# Erwartete Carrier-Regel laut docs/MCFX_SPEC.md SPEC-07 / SPEC-08.
+carrier_rule = "even pagenr traegt eigene + folgende ungerade Seite"
+normalpages_expected = 26   # nach Padding auf naechsten gueltigen Katalogwert
+totalpages_expected = 31    # SPEC-10: Innenseiten + 5
+
+# Welche Nummer muss auf welcher Spread-Haelfte erscheinen?
+[[pages]]
+index = 1
+seen_on = "right"   # SPEC-08: Seite 1 = einzelne rechte Seite
+
+[[pages]]
+index = 2
+seen_on = "left"
+
+[[pages]]
+index = 3
+seen_on = "right"   # gleicher Carrier wie Seite 2
+
+[[pages]]
+index = 4
+seen_on = "left"
+
+[[pages]]
+index = 5
+seen_on = "right"   # gleicher Carrier wie Seite 4
+
+[[pages]]
+index = 6
+seen_on = "left"

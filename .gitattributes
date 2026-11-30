@@ -1,0 +1,9 @@
+# Wichtig auf Windows: CRLF wuerde `cargo fmt --check` und Golden-Snapshots brechen.
+* text=auto eol=lf
+
+# Binaerformate duerfen nie normalisiert werden.
+*.mcfx binary
+*.pdf  binary
+*.png  binary
+*.jpg  binary
+*.jpeg binary

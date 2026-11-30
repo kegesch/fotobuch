@@ -1,0 +1,19 @@
+# Build
+/target/
+
+# Nutzerprojekte (Autosaves) und lokale dm-Templates: nie einchecken
+*.foto.json
+/templates/*.mcfx
+
+# Generierte Kalibrierungsbuecher (L3-Probe) - gross und reproduzierbar
+/validation/probe/*.mcfx
+/validation/probe/*.pdf
+/validation/probe/*.jpg
+/validation/probe/*.png
+
+# ACHTUNG: validation/probe_result.toml ist absichtlich NICHT ignoriert.
+# Es ist der eingecheckte Beweis fuer L3 (siehe docs/VALIDATION.md).
+
+*.log
+.DS_Store
+Thumbs.db

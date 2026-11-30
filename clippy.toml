@@ -1,0 +1,13 @@
+# Muss mit `rust-version` in Cargo.toml uebereinstimmen.
+msrv = "1.85.0"
+
+# Layout-Solver-Funktionen haben naturgemaess mehrere Parameter.
+too-many-arguments-threshold = 7
+
+# `clippy::doc_markdown` soll unsere Fachbegriffe nicht anmeckern.
+doc-valid-idents = [
+    "CEWE", "MCF", "MCFX", "XMCF", "XML", "SQLite", "DPI", "EXIF",
+    "JPEG", "PNG", "RGBA", "UUID", "URL", "CLI", "LRU", "GA", "DP",
+    "VSA", "ASCII", "eframe", "egui", "rusqlite", "xmltree", "rayon",
+    "rfd", "fotobuch", "cewe2pdf", "dm",
+]

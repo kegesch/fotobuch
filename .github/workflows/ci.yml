@@ -1,0 +1,59 @@
+name: ci
+
+on: [push, pull_request]
+
+jobs:
+  # L0 - immer, bei jedem Task. Spiegelt PLAN.md §0.4 exakt.
+  lint-test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Format (LF, stable rustfmt)
+        run: cargo fmt --all -- --check
+      - name: Clippy (-D warnings)
+        run: cargo clippy --all-targets --all-features -- -D warnings
+      - name: Tests (inkl. VSA-Grenzen / Golden / Roundtrip, sobald vorhanden)
+        run: cargo test --all-targets
+
+  # Lizenz-Allowlist ohne AGPL/GPL - verhindert ungewollte Code-Uebernahme.
+  licenses:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: taiki-e/install-action@cargo-deny
+      - name: cargo deny check
+        run: cargo deny check
+
+  # L3-Vertrag: prueft NUR die Konsistenz einer eingecheckten Beobachtung.
+  # CI oeffnet nie eine GUI und behauptet nie, etwas bei dm validiert zu haben.
+  probe-contract:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: L3-Probe-Vertrag
+        run: |
+          if [ -f validation/probe_result.toml ] && [ -f tests/probe_consistency.rs ]; then
+            cargo test --test probe_consistency
+          else
+            echo "L3 ausstehend: kein probe_result.toml / probe_consistency.rs."
+            echo "Erlaubte Aussage: 'Headless validiert (L0-L2), GUI-Oeffnen in dm ausstehend'."
+          fi
+
+  # L2-Oracle (optional). Fehlende Tools => 'nicht verfuegbar', NIEMALS 'bestanden'.
+  # Aktivierung ab M3b, sobald ein Fixture-Buch + cewe2pdf-Pfad vorhanden sind.
+  # oracle:
+  #   runs-on: ubuntu-latest
+  #   steps:
+  #     - uses: actions/checkout@v4
+  #     - uses: actions/setup-python@v5
+  #       with: { python-version: '3.12' }
+  #     - name: cewe2pdf als unabhaengiger Reader
+  #       run: |
+  #         python cewe2pdf.py validation/fixtures/minimal.mcfx
+  #         pdfinfo validation/fixtures/minimal.pdf | grep Pages

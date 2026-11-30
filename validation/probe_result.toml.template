@@ -1,0 +1,38 @@
+# KOPIE nach validation/probe_result.toml und von einem MENSCHEN ausfuellen.
+# Ablauf: dm Fotowelt starten -> Meine Projekte -> kalibrierung.mcfx oeffnen ->
+#         fuer jede Seite notieren, wo die Nummer erscheint.
+# Danach: cargo test --test probe_consistency
+#
+# REGEL (AGENTS.md §7): Ohne `opened = true` UND `carrier_confirmed = true` darf kein
+# Task als "dm-kompatibel" / "oeffnet in dm" markiert werden.
+
+[meta]
+dm_version = ""          # z.B. "8.1.3"
+date = ""                # YYYY-MM-DD
+opened = false           # true NUR nach erfolgreichem Oeffnen in dm Fotowelt
+carrier_confirmed = false
+notes = ""
+
+[[observed]]
+page = 1
+seen_on = ""             # "left" | "right" | "missing"
+
+[[observed]]
+page = 2
+seen_on = ""
+
+[[observed]]
+page = 3
+seen_on = ""
+
+[[observed]]
+page = 4
+seen_on = ""
+
+[[observed]]
+page = 5
+seen_on = ""
+
+[[observed]]
+page = 6
+seen_on = ""

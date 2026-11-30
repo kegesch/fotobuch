@@ -1,0 +1,89 @@
+//! Persistenz des `*.foto.json`-Projekts. Bewusst leichtgewichtig: nur Pfade,
+//! keine Bildkopien (PLAN.md Kapitel 2).
+
+use std::{fs, path::Path};
+
+use thiserror::Error;
+
+use crate::kernel::model::{Book, PROJECT_FORMAT_VERSION};
+
+/// Fehler beim Laden/Speichern eines Projekts.
+#[derive(Debug, Error)]
+pub enum ProjectError {
+    /// Datei konnte nicht gelesen oder geschrieben werden.
+    #[error("Datei-Zugriff fehlgeschlagen: {0}")]
+    Io(#[from] std::io::Error),
+    /// JSON ist ungültig.
+    #[error("Ungültiges Projekt-JSON: {0}")]
+    Json(#[from] serde_json::Error),
+    /// Projektversion wird nicht unterstützt.
+    #[error("Nicht unterstützte Projektversion: {0}")]
+    Version(u8),
+}
+
+/// Speichert ein Buch als formatiertes JSON.
+pub fn save(book: &Book, path: &Path) -> Result<(), ProjectError> {
+    let json = serde_json::to_string_pretty(book)?;
+    fs::write(path, json)?;
+    Ok(())
+}
+
+/// Liest ein Buch und prüft die Formatversion.
+pub fn load(path: &Path) -> Result<Book, ProjectError> {
+    let json = fs::read_to_string(path)?;
+    let book: Book = serde_json::from_str(&json)?;
+    if book.version != PROJECT_FORMAT_VERSION {
+        return Err(ProjectError::Version(book.version));
+    }
+    Ok(book)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::kernel::model::{Photo, PhotoId, Section, SectionId, Weight};
+
+    fn sample_book() -> Book {
+        let mut book = Book::new();
+        book.settings.gap_mm = 4.5;
+        book.sections.push(Section {
+            id: SectionId::from_literal("s1"),
+            name: "Italien 2026".to_owned(),
+            pages: 6,
+            photos: vec![Photo {
+                id: PhotoId::from_literal("p1"),
+                path: Path::new("C:/Bilder/IMG_001.jpg").to_path_buf(),
+                px: (4000, 3000),
+                exif_rot: 0,
+                weight: Weight::Large,
+            }],
+        });
+        book
+    }
+
+    #[test]
+    fn roundtrip_preserves_all_fields() {
+        let dir = std::env::temp_dir().join(format!("fotobuch-project-{}", std::process::id()));
+        fs::create_dir_all(&dir).expect("Temp-Verzeichnis anlegbar");
+        let path = dir.join("buch.foto.json");
+        let book = sample_book();
+        save(&book, &path).expect("Speichern funktioniert");
+        let loaded = load(&path).expect("Laden funktioniert");
+        assert_eq!(loaded, book);
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn rejects_unknown_version() {
+        let dir = std::env::temp_dir().join(format!("fotobuch-version-{}", std::process::id()));
+        fs::create_dir_all(&dir).expect("Temp-Verzeichnis anlegbar");
+        let path = dir.join("alt.foto.json");
+        fs::write(
+            &path,
+            r#"{"version":99,"template":null,"settings":{"gap_mm":4.0,"margin_mm":10.0,"gutter_mm":12.0,"min_slot_mm":20.0,"page_width_mm":210.0,"page_height_mm":210.0,"ratios":[5.0,3.0,1.0,0.5]},"sections":[]}"#,
+        )
+        .expect("Fixtures schreibbar");
+        assert!(matches!(load(&path), Err(ProjectError::Version(99))));
+        fs::remove_dir_all(&dir).ok();
+    }
+}

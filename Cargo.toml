@@ -14,8 +14,30 @@ description = "Sektionsbasierter Fotobuch-Generator mit dm/CEWE .mcfx-Export"
 workspace = true
 
 [dependencies]
-# M-1: bewusst leer. Dependencies kommen Slice fuer Slice, NIE auf Vorrat.
+# Dependencies kommen Slice fuer Slice, NIE auf Vorrat.
 # Vor jeder neuen Dependency: `cargo deny check` (siehe deny.toml / AGENTS.md §8).
+# Stand M0 (Walking Skeleton): Projekt-JSON, GUI, Dateidialog, Bildmetadaten.
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+# accesskit (Default) zieht auf Linux zbus_xml mit veraltetem quick-xml; wir sind
+# Windows-zielig und brauchen kein Screen-Reader-Backend -> gezielt abgeschaltet.
+eframe = { version = "0.31", default-features = false, features = ["default_fonts", "glow"] }
+# eframe deaktiviert winit-default-features; die Plattform-Backends (win32/x11/wayland)
+# muessen daher direkt aktiviert werden (Feature-Unifikation im Graphen).
+winit = "0.30"
+rfd = "0.15"
+image = "0.25"
+# EXIF-Orientation wird in slices/photos/exif.rs selbst geparst (kein Crate noetig:
+# das `exif`-Crate ist im lokalen Index nur als 0.0.1 verfuegbar).
+# Stand M1/M2 (Layout): keine neuen Crates - Solver ist pure Rust.
+# Stand M3 (Probe/Export): SQLite-Container + XML-DOM + TOML-Vertrag.
+rusqlite = { version = "0.43", features = ["bundled"] }
+xmltree = "0.12"
+
+[dev-dependencies]
+# Nur für `tests/probe_consistency.rs` (L3-Vertrag), nicht zur Laufzeit.
+toml = "0.8"
 
 # ---------------------------------------------------------------------------
 # Zentrale Lint-Policy. Gilt fuer alle Workspace-Mitglieder.

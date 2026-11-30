@@ -6,8 +6,11 @@ Sektionen → Bilder von der Platte → Reihenfolge → Seitenanzahl → Gewicht
 (`Groß / Mittel / Klein / Sehr klein`) → automatische Anordnung mit weißen Abständen →
 Preview → `.mcfx`, das sich in der dm Fotowelt öffnen und bestellen lässt.
 
-> **Status:** Planung. M−1-Setup steht; Implementierung hat noch nicht begonnen
-> (`src/main.rs` ist absichtlich leer).
+> **Status:** M−1 bis M4 implementiert. L0 (fmt/clippy/test/deny), L1-Goldens und
+> L2-Export-Roundtrip sind grün. **L3 ist offen:** `validation/probe_result.toml`
+> muss von einem Menschen in dm Fotowelt 8.1.3 gefüllt werden; das L2-Orakel
+> (`cewe2pdf`) ist hier nicht verfügbar. Daher gilt nur: *Headless validiert
+> (L0–L2), GUI-Öffnen in dm ausstehend.* Details: [`PLAN.md`](PLAN.md) Kapitel 7.
 
 ## Einstieg für Menschen
 

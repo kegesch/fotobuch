@@ -1,0 +1,96 @@
+//! Slice-eigene Tests: Carrier-Regel, Preserve-and-Replace, Padding.
+
+use std::path::{Path, PathBuf};
+
+use std::fs;
+
+use crate::{
+    kernel::{
+        layout::LayoutPlan,
+        model::{Book, Photo, PhotoId, Section, SectionId, Settings, Weight},
+    },
+    slices::{
+        export_cewe::{fixture, page_mapper, template},
+        layout::solver,
+    },
+};
+
+fn temp_dir(tag: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("fotobuch-export-{tag}-{}", std::process::id()));
+    fs::create_dir_all(&dir).expect("Temp-Verzeichnis anlegbar");
+    dir
+}
+
+fn book_with_pages(dir: &Path, pages: u16) -> Book {
+    let mut book = Book::new();
+    book.settings = Settings::default();
+    let photos = (1..=pages)
+        .map(|number| {
+            let path = dir.join(format!("p{number}.png"));
+            let image = image::RgbaImage::from_pixel(64, 64, image::Rgba([30, 60, 90, 255]));
+            image::DynamicImage::ImageRgba8(image)
+                .save(&path)
+                .expect("Testbild schreibbar");
+            Photo {
+                id: PhotoId::from_literal(&format!("p{number}")),
+                path,
+                px: (64, 64),
+                exif_rot: 0,
+                weight: Weight::Medium,
+            }
+        })
+        .collect();
+    book.sections.push(Section {
+        id: SectionId::from_literal("s1"),
+        name: "Test".to_owned(),
+        pages,
+        photos,
+    });
+    book
+}
+
+#[test]
+fn carrier_rule_matches_spec_08() {
+    let dir = temp_dir("carrier");
+    let template_path = dir.join("template.mcfx");
+    fixture::create_template(&template_path, 6).expect("Template erzeugt");
+    let template = template::Template::load(&template_path).expect("Template lesbar");
+    let book = book_with_pages(&dir, 4);
+    let plan: LayoutPlan = solver::solve(&book);
+    let mapped = page_mapper::map(&book, &plan, &template).expect("Mapping funktioniert");
+
+    assert_eq!(mapped.normalpages, 26);
+    assert_eq!(mapped.totalpages, 31);
+    let half = mapped.spread_width_units / 2.0;
+
+    let carrier1 = &mapped.pages[0];
+    assert_eq!(carrier1.areas.len(), 1, "Seite 1 auf Carrier 1");
+    assert!(carrier1.areas[0].left >= half, "Seite 1 rechts (mit Rand)");
+
+    let carrier2 = &mapped.pages[1];
+    assert_eq!(carrier2.areas.len(), 2, "Seiten 2+3 teilen Carrier 2");
+    assert!(carrier2.areas[0].left < half, "Seite 2 links");
+    assert!(carrier2.areas[1].left >= half, "Seite 3 rechts");
+
+    let carrier4 = &mapped.pages[3];
+    assert_eq!(carrier4.areas.len(), 1, "letzte Seite allein");
+    assert!(carrier4.areas[0].left < half, "letzte Seite links");
+
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn only_millimetres_are_multiplied_by_ten() {
+    let dir = temp_dir("units");
+    let template_path = dir.join("template.mcfx");
+    fixture::create_template(&template_path, 6).expect("Template erzeugt");
+    let template = template::Template::load(&template_path).expect("Template lesbar");
+    let book = book_with_pages(&dir, 2);
+    let plan = solver::solve(&book);
+    let mapped = page_mapper::map(&book, &plan, &template).expect("Mapping funktioniert");
+    let area = &mapped.pages[0].areas[0];
+    let original = &plan.pages[0].areas[0].rect_mm;
+    assert!((area.width - original.w * 10.0).abs() < 1e-6);
+    assert!((area.height - original.h * 10.0).abs() < 1e-6);
+    fs::remove_dir_all(&dir).ok();
+}

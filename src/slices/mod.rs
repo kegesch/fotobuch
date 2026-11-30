@@ -1,0 +1,11 @@
+//! Vertical Slices. Jeder Slice besitzt UI + Logik + Persistenz + Tests und
+//! importiert ausschließlich `kernel` sowie externe Crates — nie einen anderen Slice.
+
+pub mod export_cewe;
+pub mod layout;
+pub mod photos;
+pub mod preview;
+pub mod project;
+pub mod sections;
+pub mod settings;
+pub mod weights;

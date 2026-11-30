@@ -4,9 +4,13 @@
 > Sektionen → Bilder → Gewichte → automatische Anordnung → Preview → Export.
 > Keine Texte, keine Dekoration, keine alternativen Layouts, nur Bilder mit weißen Abständen.
 
-**Status:** Planung abgeschlossen. Implementierung hat **noch nicht begonnen**; es liegt nur das
-M−1-Setup (Kapitel 0) bereit. `Cargo.toml` + `src/main.rs` sind ein absichtlich leeres,
-bau- und lintbares Gerüst ohne jegliche Fachlogik.
+**Status:** M−1 bis M4 **implementiert** (VSA-Slices, Layout/Preview, Pagination,
+`.mcfx`-Export, Undo/Redo, L1-Goldens + L2-Roundtrip grün). **Nicht abgeschlossen:**
+L3 — `validation/probe_result.toml` muss von einem Menschen in dm Fotowelt 8.1.3
+gefüllt werden. Ohne diese Datei gilt ausschließlich:
+*„Headless validiert (L0–L2), GUI-Öffnen in dm ausstehend."* Das L2-Orakel
+(`cewe2pdf`) ist auf dieser Maschine nicht verfügbar und wird nie als „bestanden"
+gemeldet.
 
 ---
 
@@ -378,15 +382,15 @@ Dependencies werden **Slice für Slice** hinzugefügt — nie im Voraus. Vor jed
 
 # 7. Meilensteine
 
-| # | Slice | Liefert | Validierung | Risiko |
+| # | Slice | Liefert | Validierung | Stand |
 |---|---|---|---|---|
-| **M−1** | Setup | Bau- und lintbares Gerüst, `AGENTS.md`, Configs, `docs/` | L0 | — |
-| **M0** | Walking Skeleton | Fenster, Projekt speichern/laden, Sektionen anlegen + umsortieren, Fotos von Platte, Bild-Reihenfolge, Gewichte | L0 + JSON-Roundtrip | gering |
-| **M1** | **Layout + Preview, 1 Sektion / 1 Einzelblatt** | Solver, weiße Lücken, Live-Feedback | L0 + **L1** | **höchstes – bewusst zuerst** |
-| **M2** | Pagination | DP über `pages` Einzelblätter, Mehrseiten-Preview, Warn-Badges | L0 + L1 | mittel |
-| **M3a** | **Template-Probe** | Kalibrierungs-`.mcfx` + `probe_expected.toml` → dm öffnen → `probe_result.toml` | L0 + **L3** | **neu, wichtig** |
-| **M3b** | CEWE-Export | 1 Foto → 1 Seite → `.mcfx` → öffnet in dm; danach Vollbuch | L0 + **L2** + Oracle | mittel |
-| **M4** | Politur | Settings (inkl. `gutter_mm`), Thumbcache, DPI-Warnungen, Undo | L0 | gering |
+| **M−1** | Setup | Bau- und lintbares Gerüst, `AGENTS.md`, Configs, `docs/` | L0 | ✅ L0 grün |
+| **M0** | Walking Skeleton | Fenster, Projekt speichern/laden, Sektionen, Fotos, Reihenfolge, Gewichte | L0 + JSON-Roundtrip | ✅ umgesetzt, Tests grün |
+| **M1** | **Layout + Preview, 1 Einzelblatt** | Solver, weiße Lücken, Live-Feedback | L0 + **L1** | ✅ umgesetzt, L1 grün |
+| **M2** | Pagination | DP über `pages` Einzelblätter, Mehrseiten-Preview, Warn-Badges | L0 + L1 | ✅ umgesetzt, L1 grün |
+| **M3a** | **Template-Probe** | Kalibrierungs-`.mcfx` + `probe_expected.toml` erzeugt | L0 + **L3** | ⚠️ Artefakte da; `probe_result.toml` fehlt (Mensch) |
+| **M3b** | CEWE-Export | 1 Foto → `.mcfx` → Vollbuch; Preserve-and-Replace | L0 + **L2** + Oracle | ⚠️ L2 grün; Oracle `nicht verfügbar`; L3 offen ⇒ **nicht „dm-kompatibel"** |
+| **M4** | Politur | Settings (inkl. `gutter_mm`), Thumbcache, DPI-Warnungen, Undo/Redo | L0 | ✅ umgesetzt, L0 grün |
 
 M3a ist die direkte Konsequenz aus „Einzelblatt + nur `.mcfx`": ohne `.mcf`-Zwischenschritt und
 ohne QLayout fehlt uns jede zweite Instanz für die Seitenzuordnung — also bauen wir sie uns selbst.

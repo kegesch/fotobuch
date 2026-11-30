@@ -1,0 +1,297 @@
+//! Domain-Typen des Buchs. Domain rechnet ausschließlich in **mm (`f64`)**;
+//! die Umrechnung in 0,1-mm-CEWE-Einheiten passiert nur in
+//! `slices/export_cewe/page_mapper.rs` (AGENTS.md §4).
+
+use std::{
+    fmt::{Display, Formatter, Result as FmtResult},
+    path::PathBuf,
+};
+
+use serde::{Deserialize, Serialize};
+
+/// Aktuelle Version des `*.foto.json`-Projektdateiformats.
+pub const PROJECT_FORMAT_VERSION: u8 = 1;
+
+/// Kennung einer Sektion. Stabil über Umbenennungen hinweg.
+#[derive(Clone, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct SectionId(String);
+
+impl SectionId {
+    /// Erzeugt eine ID aus einem beliebigen String.
+    #[must_use]
+    pub const fn new(value: String) -> Self {
+        Self(value)
+    }
+
+    /// Erzeugt eine ID aus einem Literal (für Fixtures und Tests).
+    #[must_use]
+    pub fn from_literal(value: &str) -> Self {
+        Self(value.to_owned())
+    }
+
+    /// Rohwert der ID.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl Display for SectionId {
+    fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
+        f.write_str(&self.0)
+    }
+}
+
+/// Kennung eines Fotos. Stabil über Verschieben zwischen Sektionen hinweg.
+#[derive(Clone, Debug, Eq, Hash, PartialEq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct PhotoId(String);
+
+impl PhotoId {
+    /// Erzeugt eine ID aus einem beliebigen String.
+    #[must_use]
+    pub const fn new(value: String) -> Self {
+        Self(value)
+    }
+
+    /// Erzeugt eine ID aus einem Literal (für Fixtures und Tests).
+    #[must_use]
+    pub fn from_literal(value: &str) -> Self {
+        Self(value.to_owned())
+    }
+
+    /// Rohwert der ID.
+    #[must_use]
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl Display for PhotoId {
+    fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
+        f.write_str(&self.0)
+    }
+}
+
+/// Gewicht eines Fotos. Ratio ist in `Settings.ratios` konfigurierbar.
+#[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
+pub enum Weight {
+    Large,
+    #[default]
+    Medium,
+    Small,
+    Tiny,
+}
+
+impl Weight {
+    /// Vier Gewichte in der Reihenfolge ihrer Ratio-Werte.
+    #[must_use]
+    pub const fn all() -> [Self; 4] {
+        [Self::Large, Self::Medium, Self::Small, Self::Tiny]
+    }
+
+    /// Index in `Settings.ratios`.
+    #[must_use]
+    pub const fn index(self) -> usize {
+        match self {
+            Self::Large => 0,
+            Self::Medium => 1,
+            Self::Small => 2,
+            Self::Tiny => 3,
+        }
+    }
+
+    /// Konfigurierte Flächen-Ratio (Default 5.0 / 3.0 / 1.0 / 0.5).
+    #[must_use]
+    pub const fn ratio(self, settings: &Settings) -> f64 {
+        settings.ratios[self.index()]
+    }
+
+    /// Deutsche Anzeigebezeichnung.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Large => "Groß",
+            Self::Medium => "Mittel",
+            Self::Small => "Klein",
+            Self::Tiny => "Sehr klein",
+        }
+    }
+}
+
+impl Display for Weight {
+    fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
+        f.write_str(self.label())
+    }
+}
+
+/// Ein Foto: Pfad, native Pixelmaße, EXIF-Rotation und Gewicht.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct Photo {
+    pub id: PhotoId,
+    pub path: PathBuf,
+    pub px: (u32, u32),
+    pub exif_rot: u16,
+    pub weight: Weight,
+}
+
+impl Photo {
+    /// Seitenverhältnis (Breite / Höhe) unter Berücksichtigung der EXIF-Rotation.
+    #[must_use]
+    pub fn aspect_ratio(&self) -> f64 {
+        let (w, h) = self.px;
+        let rotated = matches!(self.exif_rot, 90 | 270);
+        let (w, h) = if rotated { (h, w) } else { (w, h) };
+        if h == 0 {
+            return 1.0;
+        }
+        f64::from(w) / f64::from(h)
+    }
+}
+
+/// Eine Sektion mit `pages` **Einzelblättern** und geordneten Fotos.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct Section {
+    pub id: SectionId,
+    pub name: String,
+    pub pages: u16,
+    pub photos: Vec<Photo>,
+}
+
+impl Section {
+    /// Neue, leere Sektion mit einer Seite.
+    #[must_use]
+    pub const fn new(id: SectionId, name: String) -> Self {
+        Self {
+            id,
+            name,
+            pages: 1,
+            photos: Vec::new(),
+        }
+    }
+}
+
+/// Layout- und Ausgabe-Einstellungen. Alle Längen in mm.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct Settings {
+    pub gap_mm: f64,
+    pub margin_mm: f64,
+    pub gutter_mm: f64,
+    pub min_slot_mm: f64,
+    pub page_width_mm: f64,
+    pub page_height_mm: f64,
+    pub ratios: [f64; 4],
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            gap_mm: 4.0,
+            margin_mm: 10.0,
+            // gutter_mm ist bewusst ein eigener Wert (AGENTS.md §4).
+            gutter_mm: 12.0,
+            min_slot_mm: 20.0,
+            // Rechteckige Einzelblätter; bei geladenem Template aus dessen
+            // bundlesize überschrieben (M3b).
+            page_width_mm: 210.0,
+            page_height_mm: 210.0,
+            ratios: [5.0, 3.0, 1.0, 0.5],
+        }
+    }
+}
+
+/// Das gesamte Projekt (Persistenzformat `*.foto.json`, Version 1).
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct Book {
+    pub version: u8,
+    pub template: Option<PathBuf>,
+    pub settings: Settings,
+    pub sections: Vec<Section>,
+}
+
+impl Default for Book {
+    fn default() -> Self {
+        Self {
+            version: PROJECT_FORMAT_VERSION,
+            template: None,
+            settings: Settings::default(),
+            sections: Vec::new(),
+        }
+    }
+}
+
+impl Book {
+    /// Neues, leeres Buch.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            version: PROJECT_FORMAT_VERSION,
+            template: None,
+            settings: Settings::default(),
+            sections: Vec::new(),
+        }
+    }
+
+    /// Summe aller Einzelblätter über alle Sektionen.
+    #[must_use]
+    pub fn total_pages(&self) -> u32 {
+        self.sections
+            .iter()
+            .fold(0_u32, |sum, section| sum + u32::from(section.pages))
+    }
+
+    /// Findet eine Sektion anhand ihrer ID.
+    #[must_use]
+    pub fn section(&self, id: &SectionId) -> Option<&Section> {
+        self.sections.iter().find(|section| &section.id == id)
+    }
+
+    /// Findet eine Sektion anhand ihrer ID (mutabel).
+    pub fn section_mut(&mut self, id: &SectionId) -> Option<&mut Section> {
+        self.sections.iter_mut().find(|section| &section.id == id)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn weight_ratios_use_settings() {
+        let mut settings = Settings::default();
+        settings.ratios[0] = 7.0;
+        assert!((Weight::Large.ratio(&settings) - 7.0).abs() < f64::EPSILON);
+        assert!((Weight::Tiny.ratio(&settings) - 0.5).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn photo_aspect_respects_exif_rotation() {
+        let photo = Photo {
+            id: PhotoId::from_literal("p1"),
+            path: PathBuf::from("a.jpg"),
+            px: (400, 200),
+            exif_rot: 90,
+            weight: Weight::Medium,
+        };
+        assert!((photo.aspect_ratio() - 0.5).abs() < f64::EPSILON);
+    }
+
+    #[test]
+    fn book_total_pages() {
+        let mut book = Book::new();
+        book.sections.push(Section {
+            id: SectionId::from_literal("s1"),
+            name: "A".to_owned(),
+            pages: 3,
+            photos: Vec::new(),
+        });
+        book.sections.push(Section {
+            id: SectionId::from_literal("s2"),
+            name: "B".to_owned(),
+            pages: 5,
+            photos: Vec::new(),
+        });
+        assert_eq!(book.total_pages(), 8);
+    }
+}

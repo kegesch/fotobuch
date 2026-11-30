@@ -25,6 +25,15 @@ allow = [
     "MIT-0",
     "Unicode-3.0",
     "Unicode-DFS-2016",
+    # Permissive Transitiv-Dependencies, die in M0/M3 unvermeidlich sind:
+    # BSL-1.0 (Boost) via arboard/clipboard-win (egui-winit),
+    # OFL-1.1 + Ubuntu-font-1.0 via epaint_default_fonts (egui Standard-Schriften),
+    # NCSA (UIUC) via libfuzzer-sys (transitives Dev-ResultSet).
+    # Alle vier sind permissiv und enthalten keine AGPL/GPL - bewusst einzeln gelistet.
+    "BSL-1.0",
+    "OFL-1.1",
+    "Ubuntu-font-1.0",
+    "NCSA",
 ]
 exceptions = []
 

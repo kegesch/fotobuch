@@ -45,15 +45,35 @@ jobs:
             echo "Erlaubte Aussage: 'Headless validiert (L0-L2), GUI-Oeffnen in dm ausstehend'."
           fi
 
-  # L2-Oracle (optional). Fehlende Tools => 'nicht verfuegbar', NIEMALS 'bestanden'.
-  # Aktivierung ab M3b, sobald ein Fixture-Buch + cewe2pdf-Pfad vorhanden sind.
-  # oracle:
-  #   runs-on: ubuntu-latest
-  #   steps:
-  #     - uses: actions/checkout@v4
-  #     - uses: actions/setup-python@v5
-  #       with: { python-version: '3.12' }
-  #     - name: cewe2pdf als unabhaengiger Reader
-  #       run: |
-  #         python cewe2pdf.py validation/fixtures/minimal.mcfx
-  #         pdfinfo validation/fixtures/minimal.pdf | grep Pages
+  # L2-Invarianten (headless, immer ausfuehrbar).
+  mcfx-roundtrip:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: export_roundtrip + mcfx-check
+        run: |
+          cargo test --test export_roundtrip
+          cargo run --bin probe
+          cargo run --bin mcfx-check -- validation/probe/kalibrierung.mcfx validation/probe/template.mcfx
+
+  # L2-Orakel (optional). Fehlende Tools => 'nicht verfuegbar', NIEMALS 'bestanden'.
+  oracle:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: actions/setup-python@v5
+        with: { python-version: '3.12' }
+      - name: Unabhaengigen Reader nur bei Verfuegbarkeit ausfuehren
+        run: |
+          if [ ! -d "$RUNNER_TEMP/cewe2pdf" ]; then
+            echo "oracle: nicht verfuegbar (cewe2pdf nicht installiert)."
+            echo "Erlaubte Aussage: 'Headless validiert (L0-L2), Oracle nicht verfuegbar'."
+            exit 0
+          fi
+          cargo run --bin probe
+          python "$RUNNER_TEMP/cewe2pdf/cewe2pdf.py" validation/probe/kalibrierung.mcfx
+          pdfinfo validation/probe/kalibrierung.pdf | grep Pages

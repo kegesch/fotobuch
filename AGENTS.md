@@ -155,6 +155,12 @@ Abnahme", **nie** in ein automatisiertes „Done" aufnehmen.
 
 - Vor jeder neuen Dependency: `cargo deny check` (Lizenzen, Advisories, Sources).
 - `deny.toml` erlaubt **kein** AGPL/GPL. Neue Lizenz ⇒ `deny.toml` ändern **und** im PR begründen.
+- Begründete Ergänzungen (Stand 2026-11-30, M0/M3): `BSL-1.0` (Boost, via
+  `arboard`/`clipboard-win` für egui), `OFL-1.1` + `Ubuntu-font-1.0`
+  (`epaint_default_fonts`, Standard-Schriften), `NCSA` (`libfuzzer-sys` als
+  transitives Dev-ResultSet). Alle vier sind permissiv; AGPL/GPL bleiben gesperrt.
+  Zusätzlich wurde `eframe` ohne das `accesskit`-Feature gebaut, weil es auf Linux
+  ein `zbus_xml` mit veralteter, von RUSTSEC gemeldeter `quick-xml` zieht.
 - Templates, `*.foto.json`, generierte `.mcfx`/PDFs und `target/` sind in `.gitignore`.
 
 ## 9. Meilenstein-Regeln

@@ -279,7 +279,22 @@ pub fn verify(export_path: &Path, template_path: Option<&Path>) -> Result<Verify
                 .and_then(|node| attribute(node, "height"))
                 .and_then(|text| text.parse::<f64>().ok())
                 .unwrap_or(0.0);
-            if !scale.is_finite() || scale <= 0.0 || cut_w <= 0.0 || cut_h <= 0.0 {
+            let cut_left = cutout
+                .and_then(|node| attribute(node, "left"))
+                .and_then(|text| text.parse::<f64>().ok())
+                .unwrap_or(-1.0);
+            let cut_top = cutout
+                .and_then(|node| attribute(node, "top"))
+                .and_then(|text| text.parse::<f64>().ok())
+                .unwrap_or(-1.0);
+            // SPEC-11/19: gültiger, nicht-destruktiver Crop-Viewport.
+            if !scale.is_finite()
+                || scale <= 0.0
+                || cut_w <= 0.0
+                || cut_h <= 0.0
+                || cut_left < 0.0
+                || cut_top < 0.0
+            {
                 cutout_ok = false;
             }
         }
@@ -302,7 +317,7 @@ pub fn verify(export_path: &Path, template_path: Option<&Path>) -> Result<Verify
     checks.push((
         "cutout.scale".to_owned(),
         cutout_ok,
-        "> 0, finite".to_owned(),
+        "> 0, finite, Crop ≥ 0".to_owned(),
     ));
 
     Ok(VerifyReport { checks })

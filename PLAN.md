@@ -2,7 +2,8 @@
 
 > Eine schlanke Rust-Desktop-App, die Fotobücher als **dm/CEWE `.mcfx`-Projektdatei** erzeugt.
 > Sektionen → Bilder → Gewichte → automatische Anordnung → Preview → Export.
-> Keine Texte, keine Dekoration, keine alternativen Layouts, nur Bilder mit weißen Abständen.
+> Keine Texte, keine Dekoration, keine alternativen Layouts; Bilder werden
+> nicht-destruktiv per `<cutout>`-Viewport in ihre Rahmen eingepasst.
 
 **Status:** M−1 bis M4 **implementiert** (VSA-Slices, Layout/Preview, Pagination,
 `.mcfx`-Export, Undo/Redo, L1-Goldens + L2-Roundtrip grün). **Nicht abgeschlossen:**
@@ -83,7 +84,7 @@ der Spec, wird zuerst die Spec + eine Probe korrigiert, nie der Code „passend 
 
 Die ausführliche, verbindliche Fassung liegt in [`AGENTS.md`](AGENTS.md). Sie enthält:
 
-1. **Scope & harte Verben** (kein Cropping, keine Texte, keine Cover-Geometrie anfassen, kein `.mcf`-Legacy-Export, keine AGPL-Code-Übernahme).
+1. **Scope & harte Verben** (kein Strecken, kein destruktives Cropping — nur `<cutout>`-Viewport, keine Texte, keine Cover-Geometrie anfassen, kein `.mcf`-Legacy-Export, keine AGPL-Code-Übernahme).
 2. **VSA-Regeln**: `kernel/` minimal halten; Slices besitzen UI + Logik + Daten + Tests; Kommunikation nur über `kernel`-Events; keine Querschnitts-`utils/`.
 3. **Einheiten-Disziplin**: Domain rechnet in **mm (`f64`)**; `× 10` → 0,1-mm-CEWE-Einheiten **ausschließlich** in `slices/export_cewe/page_mapper.rs`.
 4. **`LayoutPlan` als einziger Vertrag**: Preview und Export lesen dasselbe Objekt.
@@ -129,7 +130,7 @@ Reine Invarianten, vollständig headless prüfbar:
 
 - Golden-Tests: fester RNG-Seed ⇒ byte-identischer `LayoutPlan` gegen `validation/fixtures/`.
 - Keine Überlappung, alle Rects innerhalb `margin_mm` / `gutter_mm`, Abstände ≥ `gap_mm − ε`.
-- Native Aspect Ratio erhalten (kein Cropping, kein Strecken), Lesereihenfolge erhalten.
+- Kein Strecken: sichtbarer `<cutout>`-Ausschnitt hat das Rahmen-Seitenverhältnis, Bilddaten bleiben vollständig; Lesereihenfolge erhalten.
 - Flächenverhältnis pro Foto innerhalb Toleranz seines `Weight`.
 - Jede der `pages` Einzelblätter gefüllt (außer explizit gepaddete Leerseiten).
 
@@ -148,7 +149,7 @@ Reine Invarianten, vollständig headless prüfbar:
 | 7 | Reihenfolge + `pagenr`-Sequenz der `page`-Elemente entspricht `docs/MCFX_SPEC.md` |
 | 8 | Koordinaten ≥ 0 und innerhalb der Spread-Grenzen, `rotation="0"`, `zposition` monoton |
 | 9 | Jeder `safecontainer:/…`-Verweis existiert als BLOB-Zeile **und** ist gültiges JPEG/PNG |
-| 10 | `cutout.scale > 0`, keine `NaN`/`Inf`, keine negativen `width`/`height` |
+| 10 | `cutout.scale > 0`, keine `NaN`/`Inf`, `width`/`height` > 0, `left`/`top` ≥ 0 (Crop-Viewport) |
 | 11 | XML-Snapshot gegen `validation/fixtures/minimal.data.mcf.xml` |
 
 **Unabhängige Orakel (das ist die agent-ausführbare Entsprechung von „CEWE öffnet es"):**
@@ -242,7 +243,7 @@ struct Settings { gap_mm, margin_mm, gutter_mm, min_slot_mm, ratios: [f64; 4] }
 
 struct LayoutPlan { pages: Vec<PageLayout> }         // EIN PageLayout = EIN Einzelblatt
 struct PageLayout { section_id, page_index: u16, areas: Vec<PlacedPhoto> }
-struct PlacedPhoto{ photo_id, rect_mm: Rect }        // native Aspect Ratio, weißes Letterbox
+struct PlacedPhoto{ photo_id, rect_mm: Rect }        // Rahmen; Ausschnitt via cover_crop_uv (SPEC-11/19)
 ```
 
 `LayoutPlan` ist der **einzige Vertrag** zwischen `layout`, `preview` und `export_cewe`.
@@ -266,13 +267,26 @@ Projektdatei `*.foto.json` — leichtgewichtig, **keine Bildkopien** (Pfade + `m
 # 3. Layout-Engine
 
 - **Stufe A — DP:** verteilt Fotos einer Sektion als zusammenhängende Blöcke auf ihre `pages`
-  Einzelblätter. Ziel: minimale Varianz der Gewichtssumme, Strafe für leere Seiten, Erhalt der
-  Lesereihenfolge, 1–8 Fotos/Seite, `min_slot_mm`.
-- **Stufe B — Slicing Tree** (Fan 2012): Blattfläche ∝ Gewicht, Blatt-Verhältnis ≈
-  Foto-Verhältnis, exakter konstanter `gap_mm`. **Kein Cropping, kein Strecken** — Foto wird in
-  den Slot skaliert, Rest bleibt weiß.
-- Erst deterministischer Greedy-Baum (< 5 ms → sofortiges Preview), dann optional GA-Polish per
-  `rayon` im Hintergrund mit **festem Seed** (reproduzierbare Golden-Tests).
+  Einzelblätter. Ziel: **maximale belegte Foto-Fläche** (Füllgrad, identisch zu Stufe B
+  berechnet), dazu Balance von Gewichtssumme und Fotoanzahl, Strafe für leere Seiten,
+  Erhalt der Lesereihenfolge, 1–8 Fotos/Seite, `min_slot_mm`.
+- **Stufe B — bündige Zeilen** („Justified Rows", ein Zeilen-major-Slicing-Tree nach
+  Fan 2012 / `QLayout`): die Nutzfläche wird in Zeilen zerlegt, jede Zeile per DP in
+  Spalten. Eine Zeile füllt die nutzbare Breite exakt; alle ihre Rahmen teilen **Höhe und
+  Ober-/Unterkante**, zwischen Fotos und Zeilen liegt exakt `gap_mm`. Wird eine Partition
+  gestaucht, behalten die Rahmen ihre volle Breite: `cover_crop_uv` (SPEC-11/19) setzt einen
+  zentrierten, **nicht-destruktiven** `<cutout>`-Ausschnitt, den man in dm später
+  verschieben kann. **Kein Strecken**, kein Mittelbalken, kein rechter Streifen; die
+  Bilddaten bleiben vollständig in der BLOB-Zeile (AGENTS.md §2).
+- Die Partition wird pro Zeilenanzahl per DP optimiert; in die **Gesamtkosten** der
+  Zeilenanzahl geht zusätzlich der tatsächliche Weißanteil **nach** der Stauchung ein
+  (`1 − Füllgrad`, linear in `scale`), damit eine Partition mit zu hohen Naturhöhen
+  nicht unbemerkt Weiß lässt (deterministisch, **kein GA/RNG**,
+  reproduzierbare Golden-Tests). Die Gewichte (`Settings.ratios`) sind
+  eine **weiche Präferenz** in der Kostenfunktion (Gewichtssumme pro Zeile), nicht mehr
+  eine harte Flächen-Invariante — Beschluss 2026-12-01, siehe `docs/VALIDATION.md` L1.7.
+  Eine harte ±20 %-Flächenbindung erzwang bei gemischten Seitenverhältnissen gleiche
+  Flächen und damit genau die versetzten, lückenhaften Layouts, die ersetzt wurden.
 - Debounce 80 ms über `PhotosAdded | WeightChanged | PageCountChanged | SectionsReordered | GapChanged`.
 
 ---
@@ -354,8 +368,10 @@ Leerseiten auf nächsten gültigen Katalogwert padden (dokumentierte Hardcover: 
 4er-Schritten, `totalpages = Innenseiten + 5`). Cover-`bundlesize` unangetastet lassen.
 
 **Bild-Areas:** `<area areatype="imagearea">` mit `<position left top width height rotation="0"
-zposition="n">`, `<image filename="safecontainer:/<id>.jpg"><cutout left top scale/></image>`,
-`scale` in 0,1 mm/px. Weiße Abstände entstehen einfach durch kleinere Rects — Template bleibt weiß.
+zposition="n">`, `<image filename="safecontainer:/<id>.jpg"><cutout left top width height scale/></image>`,
+`scale` in 0,1 mm/px. `left/top/width/height` beschreiben das sichtbare Teilrechteck des
+Quellbilds (SPEC-19): nicht-destruktiver Crop-Viewport, in dm verschiebbar; die BLOB-Zeile
+enthält weiterhin das vollständige Bild. Template-Hintergrund bleibt weiß.
 
 **Template-Pflicht:** einmalig in der dm-Software ein leeres Buch im Zielprodukt anlegen. Damit
 erben wir den dm-spezifischen Artikelkatalog (eigener Keyaccount); ein Pixum-Projekt blind zu
@@ -400,7 +416,7 @@ Ein halber Tag, verhindert aber den Klassiker „alle Bilder kleben auf der link
 
 # 8. Angenommen / Nicht im Scope
 
-- Kein Cropping, keine Texte, keine Hintergründe, keine Cliparts, keine alternativen Layout-Modi.
+- Kein Strecken, kein destruktives Cropping (nur `<cutout>`-Viewport), keine Texte, keine Hintergründe, keine Cliparts, keine alternativen Layout-Modi.
 - Ein festes dm-Produkt-Template für v1.
 - `Sehr klein` darf ~2 cm klein werden; `min_slot_mm` verhindert Unsinn.
 - **Nicht im Scope:** `.mcf`/`.xmcf`-Legacy-Export, PDF-Export, QLayout-Interop, Mehrere Produkte,

@@ -3,8 +3,9 @@
 Sektionsbasierter Fotobuch-Generator in Rust, der **dm/CEWE `.mcfx`-Projektdateien** schreibt.
 
 Sektionen → Bilder von der Platte → Reihenfolge → Seitenanzahl → Gewicht
-(`Groß / Mittel / Klein / Sehr klein`) → automatische Anordnung mit weißen Abständen →
-Preview → `.mcfx`, das sich in der dm Fotowelt öffnen und bestellen lässt.
+(`Groß / Mittel / Klein / Sehr klein`) → automatische Anordnung mit
+nicht-destruktivem `<cutout>`-Crop-Viewport → Preview → `.mcfx` für dm Fotowelt.
+Ob die Datei sich dort öffnen und bestellen lässt, ist **nicht agent-prüfbar** (L3 offen).
 
 > **Status:** M−1 bis M4 implementiert. L0 (fmt/clippy/test/deny), L1-Goldens und
 > L2-Export-Roundtrip sind grün. **L3 ist offen:** `validation/probe_result.toml`

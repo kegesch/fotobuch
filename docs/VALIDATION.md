@@ -55,21 +55,36 @@ cargo deny check
 
 ## L1 — Layout & Preview
 
-Golden-Tests in `slices/layout/goldens/` mit **festem RNG-Seed** (sonst ist der GA nicht
-reproduzierbar). Snapshots liegen in `validation/fixtures/` und sind diffbar.
+Golden-Tests in `tests/layout_goldens.rs` mit **rein deterministischem Solver** (DP über
+Zeilen-Partitionen; kein GA, kein RNG, daher kein Seed nötig). Snapshots liegen in
+`validation/fixtures/` und sind diffbar.
 
 Invarianten (pro `LayoutPlan`, als `assert!` im Test):
 
 1. Keine zwei `PlacedPhoto.rect_mm` überlappen sich (ε = 1e-6).
 2. Alle Rects liegen innerhalb der Seite abzüglich `margin_mm` (außen) bzw. `gutter_mm` (innen).
 3. Gemessener Abstand zwischen benachbarten Rects ≥ `gap_mm − ε`.
-4. `rect`-Seitenverhältnis == Foto-Seitenverhältnis ± 1e-6 (kein Cropping/Strecken).
+4. **Kein Strecken:** der über `cover_crop_uv` abgeleitete, sichtbare `<cutout>`-Ausschnitt
+   hat dasselbe Seitenverhältnis wie das `rect` (± 1e-6) und liegt vollständig im Bild
+   (UV in 0..1). Die Bilddaten bleiben unangetastet; das `rect` beschreibt nur den Rahmen
+   und **darf** vom nativen Foto-Seitenverhältnis abweichen (nicht-destruktiver Crop-Viewport).
 5. Reihenfolge der `photo_id`s entspricht der Reihenfolge in `Section.photos`.
-6. Flächenanteil pro Foto innerhalb ±20 % seines `Weight`-Anteils.
-7. Jede der `pages` Einzelblätter hat ≥ 1 Area (außer markierte Leerseiten aus dem Padding).
-8. `sum(section.pages) == LayoutPlan.pages.len()`.
+6. **Bündigkeit:** Fotos einer Zeile teilen `y`, Höhe und Start-`x`; Zeilen beginnen an der
+   linken Nutzfläche. Damit gibt es durchgehende Zeilenlinien statt versetzter Einzel-Slots.
+7. **Gewichte als weiche Präferenz:** `Settings.ratios` gehen als Kostenterm in die
+   Zeilen-DP und die Seiten-DP ein; eine Änderung der `ratios` muss den Plan verändern.
+   Die frühere harte Invariante „Flächenanteil ±20 % des `Weight`-Anteils" ist bewusst
+   aufgehoben (Beschluss 2026-12-01): sie erzwang bei gemischten Seitenverhältnissen
+   gleiche Flächen und damit versetzte, lückenhafte Layouts.
+8. Jede der `pages` Einzelblätter hat ≥ 1 Area (außer markierte Leerseiten aus dem Padding).
+9. `sum(section.pages) == LayoutPlan.pages.len()`.
+10. **Füllgrad:** Standard-Fixture ≥ 70 % je Seite, Screenshot-Regression ≥ 80 % je Seite,
+    Golden-Mittelwert ≥ 70 %. Ein einzelnes Foto nutzt die volle Slot-Breite (kein
+    `FILL`-Deckel). Da der Crop-Viewport die Rahmen füllt, ist der Füllgrad die belegte
+    **Rahmen**fläche; die Bilddaten selbst bleiben vollständig (kein destruktives Cropping).
 
-Property-Tests (`proptest`, ab M2): zufällige Bildanzahlen/Gewichte/Pages ⇒ Invarianten halten.
+Property-Tests (fest verdrahteter LCG-Seed, ab M2): zufällige Bildanzahlen/Gewichte/Pages ⇒
+Invarianten halten.
 
 ## L2 — `.mcfx`-Export
 
@@ -89,7 +104,7 @@ Erzeugt eine `.mcfx` aus einem Fixture-Buch, liest sie mit `rusqlite` zurück un
 | 8 | Reihenfolge der `page`-Elemente + `pagenr`-Sequenz | SPEC-06/07/08 |
 | 9 | Koordinaten ≥ 0, ≤ Spread-Grenzen; `rotation="0"`; `zposition` monoton | SPEC-11 |
 | 10 | Jeder `safecontainer:/…`-Verweis → existierende BLOB-Zeile → gültiges JPEG/PNG | SPEC-12 |
-| 11 | `cutout.scale > 0`, keine `NaN`/`Inf`, `width`/`height` > 0 | SPEC-11 |
+| 11 | `cutout.scale > 0`, keine `NaN`/`Inf`, `width`/`height` > 0, `left`/`top` ≥ 0 (Crop-Viewport innerhalb des Bildes) | SPEC-11/19 |
 | 12 | `data.mcf` Snapshot == `validation/fixtures/minimal.data.mcf.xml` | — |
 
 ### Externe Orakel (das „CEWE öffnet es" für Agenten)
@@ -139,7 +154,9 @@ durchgeht. Dafür L3.
 1. Agent erzeugt Kalibrierungsbuch + `probe_expected.toml` und **öffnet nichts selbst**.
 2. Mensch: dm Fotowelt 8.1.3 starten → `Meine Projekte` → `kalibrierung.mcfx` öffnen →
    für jede Seite notieren, ob die Nummer links, rechts oder gar nicht erscheint →
-   `probe_result.toml` füllen (`dm_version`, `date`, `opened`, `carrier_confirmed`, `observed[]`).
+   **zusätzlich prüfen, ob der `<cutout>`-Ausschnitt wie erwartet sichtbar und im Bild
+   verschiebbar ist (SPEC-19, `inferred`)** → `probe_result.toml` füllen (`dm_version`,
+   `date`, `opened`, `carrier_confirmed`, `observed[]`).
 3. Agent: `cargo test --test probe_consistency` vergleicht Erwartung ↔ Beobachtung.
 4. Abweichung ⇒ `page_mapper.rs` korrigieren, Spec aktualisieren, **Probe wiederholen**.
    M3b bleibt bis dahin gesperrt.

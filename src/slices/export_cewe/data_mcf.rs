@@ -110,8 +110,15 @@ fn build_area(area: &MappedArea) -> Element {
         format!("safecontainer:/{}", area.name),
     );
     let mut cutout = Element::new("cutout");
-    cutout.attributes.insert("left".to_owned(), "0".to_owned());
-    cutout.attributes.insert("top".to_owned(), "0".to_owned());
+    // SPEC-11 / SPEC-19: Teilrechteck des Quellbilds in Pixeln. Nicht-
+    // destruktiver Crop-Viewport — die BLOB-Zeile behält das volle Bild,
+    // in dm bleibt der Ausschnitt verschiebbar.
+    cutout
+        .attributes
+        .insert("left".to_owned(), area.cutout_left.to_string());
+    cutout
+        .attributes
+        .insert("top".to_owned(), area.cutout_top.to_string());
     cutout
         .attributes
         .insert("width".to_owned(), area.cutout_width.to_string());

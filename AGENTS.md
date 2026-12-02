@@ -21,8 +21,13 @@ nur `.mcfx`, egui, neue App (MIT/Apache-2.0).
 
 ## 2. Harte Verben — NIEMALS tun
 
-- ❌ **Kein Cropping und kein Strecken.** Fotos behalten ihr natives Seitenverhältnis; der Rest
-  des Slots bleibt weiß. Genau das ist der „klassische Look mit weißen Abständen".
+- ❌ **Kein Strecken und kein destruktives Cropping.** Fotos werden nie verzerrt und die
+  Bilddaten nie beschnitten: jedes Foto bleibt als **vollständige BLOB-Zeile** in der `.mcfx`.
+  Um den Slot zu füllen, setzt der Export einen zentrierten, nicht-destruktiven
+  `<cutout>`-Viewport (SPEC-11/SPEC-19), den man in dm Fotowelt später verschieben kann.
+  Das Rahmen-Rechteck darf deshalb vom nativen Bild-Seitenverhältnis abweichen; der
+  sichtbare Ausschnitt behält das Rahmen-Verhältnis (keine Verzerrung).
+  *(Geändert 2026-12-02 nach ausdrücklicher Nutzer-Freigabe; zuvor „kein Cropping".)*
 - ❌ Keine Texte, Überschriften, Hintergründe, Cliparts, Rahmen, Schatten, Masken,
   TextArt oder alternative Layout-Modi.
 - ❌ Kein `.mcf` / `.xmcf`-Legacy-Export, kein PDF-Export, keine QLayout-Interop.
@@ -116,7 +121,8 @@ cargo-deny 0.22.2 installiert → L0 grün. **Python / `cewe2pdf` fehlen** ⇒ L
 
 ### L1 — Layout/Preview-Tasks
 Golden-Tests mit festem Seed, Invarianten: keine Überlappung, Rects innerhalb
-`margin_mm`/`gutter_mm`, Abstände ≥ `gap_mm − ε`, Aspect Ratio erhalten, Reihenfolge erhalten,
+`margin_mm`/`gutter_mm`, Abstände ≥ `gap_mm − ε`, **kein Strecken** (Cutout-Ausschnitt hat das
+Rahmen-Seitenverhältnis, Bilddaten vollständig), Reihenfolge erhalten,
 Gewichtsflächen within tolerance.
 
 ### L2 — Export-Tasks

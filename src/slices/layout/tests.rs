@@ -1,9 +1,9 @@
 //! L1-Invarianten (docs/VALIDATION.md): golden, keine Überlappung, Ränder,
-//! Abstände, Aspect Ratio, Reihenfolge, Flächenanteile, Seitenzahl.
+//! Abstände, kein Strecken (Cutout-Viewport), Reihenfolge, Flächen, Seitenzahl.
 
 use crate::{
     kernel::{
-        layout::{LayoutPlan, Rect},
+        layout::{cover_crop_uv, LayoutPlan, PlacedPhoto, Rect},
         model::{Book, Photo, PhotoId, Section, SectionId, Settings, Weight},
     },
     slices::layout::{solver, solver::MAX_PHOTOS_PER_PAGE},
@@ -74,11 +74,30 @@ fn assert_invariants(book: &Book, plan: &LayoutPlan) {
                 .flat_map(|section| &section.photos)
                 .find(|photo| photo.id == area.photo_id)
                 .expect("Foto existiert im Buch");
+            // Kein Strecken: der sichtbare `<cutout>`-Ausschnitt hat das
+            // Seitenverhältnis des Rahmens; die Bilddaten bleiben vollständig
+            // (UV in 0..1). Der Rahmen selbst darf vom nativen Bildverhältnis
+            // abweichen — das ist der nicht-destruktive Crop-Viewport.
+            let uv = cover_crop_uv(r, photo.aspect_ratio());
             assert!(
-                (r.aspect() - photo.aspect_ratio()).abs() < 1e-6,
-                "Aspect Ratio unverändert: {:?} vs {}",
-                r,
-                photo.aspect_ratio()
+                uv.x >= -1e-9
+                    && uv.y >= -1e-9
+                    && uv.w > 0.0
+                    && uv.h > 0.0
+                    && uv.right() <= 1.0 + 1e-9
+                    && uv.bottom() <= 1.0 + 1e-9,
+                "Crop innerhalb des Bildes: {uv:?}"
+            );
+            let (px_w, px_h) = if matches!(photo.exif_rot, 90 | 270) {
+                (photo.px.1, photo.px.0)
+            } else {
+                photo.px
+            };
+            let crop_aspect = (uv.w * f64::from(px_w)) / (uv.h * f64::from(px_h));
+            assert!(
+                (crop_aspect - r.aspect()).abs() < 1e-6,
+                "kein Strecken: Ausschnitt {crop_aspect} vs Rahmen {}: {r:?}",
+                r.aspect()
             );
         }
 
@@ -125,37 +144,36 @@ fn assert_invariants(book: &Book, plan: &LayoutPlan) {
         assert_eq!(actual, expected, "Lesereihenfolge erhalten");
     }
 
-    // Flächenanteil ∝ Gewicht **pro Seite** (der Slicing-Tree garantiert die
-    // Proportionalität innerhalb eines Einzelblatts; zwischen Seiten darf die
-    // Gesamtfläche wegen unterschiedlicher Seiten-Gaps variieren).
-    let photos_by_id: std::collections::HashMap<&PhotoId, &Photo> = book
-        .sections
-        .iter()
-        .flat_map(|section| &section.photos)
-        .map(|photo| (&photo.id, photo))
-        .collect();
+    // Bündigkeit (Ersatz für die frühere harte Flächen-Proportionalität):
+    // Fotos einer Zeile teilen y, Höhe und Start-x. Zeilen selbst sind durch
+    // die generische Abstandsprüfung oben mit mindestens gap_mm getrennt.
     for page in &plan.pages {
         if page.empty {
             continue;
         }
-        let page_area: f64 = page.areas.iter().map(|area| area.rect_mm.area()).sum();
-        let page_weight: f64 = page
-            .areas
-            .iter()
-            .filter_map(|area| photos_by_id.get(&area.photo_id))
-            .map(|photo| photo.weight.ratio(&book.settings))
-            .sum();
+        let usable = solver::usable_rect(&book.settings, page.page_index);
+        let mut rows: Vec<Vec<&PlacedPhoto>> = Vec::new();
         for area in &page.areas {
-            let photo = photos_by_id
-                .get(&area.photo_id)
-                .expect("Foto existiert im Buch");
-            let area_share = area.rect_mm.area() / page_area;
-            let weight_share = photo.weight.ratio(&book.settings) / page_weight;
+            let position = rows.iter().position(|row| {
+                row.first()
+                    .is_some_and(|first| (first.rect_mm.y - area.rect_mm.y).abs() < EPS)
+            });
+            match position {
+                Some(position) => rows[position].push(area),
+                None => rows.push(vec![area]),
+            }
+        }
+        for row in &rows {
+            let first = row[0].rect_mm;
             assert!(
-                (area_share - weight_share).abs() <= 0.20 * weight_share + EPS,
-                "Flächenanteil {} vs Gewicht {} auf Seite {}",
-                area_share,
-                weight_share,
+                row.iter()
+                    .all(|area| (area.rect_mm.h - first.h).abs() < EPS),
+                "gemeinsame Zeilenhöhe auf Seite {}",
+                page.page_index
+            );
+            assert!(
+                (first.x - usable.x).abs() < EPS,
+                "Zeilen beginnen bündig auf Seite {}",
                 page.page_index
             );
         }
@@ -217,6 +235,221 @@ fn more_photos_than_pages_are_distributed() {
 fn rect_helper_aspect() {
     let rect = Rect::new(0.0, 0.0, 20.0, 10.0);
     assert!((rect.aspect() - 2.0).abs() < EPS);
+}
+
+/// Reales Nutzerbuch: 13 Screenshots (alle `Medium`, Seitenverhältnisse
+/// 0,79–1,95) auf 2 Seiten + 3 Leerseiten. Regression für gemischte
+/// Aspekte bei gleichen Gewichten.
+#[test]
+fn screenshot_book_keeps_all_invariants() {
+    let px = [
+        (506, 444),
+        (935, 623),
+        (506, 587),
+        (1625, 834),
+        (576, 533),
+        (369, 201),
+        (576, 630),
+        (744, 736),
+        (317, 180),
+        (451, 574),
+        (833, 707),
+        (959, 1046),
+        (1608, 930),
+    ];
+    let mut book = Book::new();
+    book.sections.push(Section {
+        id: SectionId::from_literal("s1"),
+        name: "Sektion 1".to_owned(),
+        pages: 2,
+        photos: px
+            .iter()
+            .enumerate()
+            .map(|(index, &(w, h))| photo(&format!("p{}", index + 1), w, h, Weight::Medium))
+            .collect(),
+    });
+    book.sections.push(Section {
+        id: SectionId::from_literal("s2"),
+        name: "Sektion 2".to_owned(),
+        pages: 3,
+        photos: Vec::new(),
+    });
+    let plan = solver::solve(&book);
+    assert_invariants(&book, &plan);
+    for page in &plan.pages {
+        if page.empty {
+            continue;
+        }
+        let usable = solver::usable_rect(&book.settings, page.page_index);
+        let covered: f64 = page.areas.iter().map(|area| area.rect_mm.area()).sum();
+        assert!(
+            covered / usable.area() >= 0.80,
+            "Seite {} des Screenshot-Buchs nur {:.1} % gefüllt",
+            page.page_index,
+            covered / usable.area() * 100.0
+        );
+    }
+}
+
+/// Gewichte sind eine **weiche Präferenz**: andere `ratios` müssen den Plan
+/// verändern, aber nicht mehr eine harte Flächen-Proportionalität erzwingen.
+#[test]
+fn weight_ratios_change_the_layout() {
+    let mut book = fixture(Settings::default());
+    let default_plan = solver::solve(&book);
+    book.settings.ratios = [20.0, 3.0, 1.0, 0.5];
+    let changed_plan = solver::solve(&book);
+    assert_ne!(
+        default_plan, changed_plan,
+        "Gewichte muessen als Kostenterm wirken"
+    );
+    assert_invariants(&book, &changed_plan);
+}
+
+/// Ein einzelnes Foto darf nicht mehr durch einen festen Füll-Deckel
+/// (früher `FILL = 0.82`) künstlich verkleinert werden.
+#[test]
+fn single_photo_fills_its_slot() {
+    let mut book = Book::new();
+    book.sections.push(Section {
+        id: SectionId::from_literal("s1"),
+        name: "einzeln".to_owned(),
+        pages: 1,
+        photos: vec![photo("p1", 4000, 3000, Weight::Large)],
+    });
+    let plan = solver::solve(&book);
+    let rect = plan.pages[0].areas[0].rect_mm;
+    let usable = solver::usable_rect(&book.settings, 1);
+    assert!(
+        (rect.w - usable.w).abs() < EPS,
+        "4:3-Foto nutzt die volle Breite: {rect:?}"
+    );
+    assert!(
+        (rect.h - usable.w * 0.75).abs() < EPS,
+        "Höhe folgt dem Seitenverhältnis: {rect:?}"
+    );
+}
+
+/// L1-Zusatz: die Slicing-Tree-Slots sollen die Nutzfläche weitgehend
+/// ausfüllen (früher: 39 % auf der Vier-Foto-Seite des Goldens). Die
+/// Schranke liegt bewusst unter 100 %: bei gemischten Hoch-/Querformaten
+/// und festen Gewichtsverhältnissen ist ohne Cropping/Strecken nicht mehr
+/// geometrisch möglich.
+#[test]
+fn pages_are_densely_filled() {
+    let book = fixture(Settings::default());
+    let plan = solver::solve(&book);
+    let mut fills = Vec::new();
+    for page in &plan.pages {
+        if page.empty {
+            continue;
+        }
+        let usable = solver::usable_rect(&book.settings, page.page_index);
+        let covered: f64 = page.areas.iter().map(|area| area.rect_mm.area()).sum();
+        let fill = covered / usable.area();
+        eprintln!(
+            "Seite {}: {} Fotos, {:.1} % der Nutzfläche belegt",
+            page.page_index,
+            page.areas.len(),
+            fill * 100.0
+        );
+        fills.push((page.page_index, fill));
+    }
+    for (page_index, fill) in fills {
+        assert!(
+            fill >= 0.70,
+            "Seite {page_index} nur {:.1} % gefüllt",
+            fill * 100.0
+        );
+    }
+}
+
+/// Bei gestauchten Seiten ist der Cutout ein **echter** Teilausschnitt: der
+/// Rahmen ist breiter als das native Bild, also wird oben/unten mittig
+/// beschnitten (nicht gestreckt). Die Bilddaten bleiben vollständig.
+#[test]
+fn compressed_pages_use_a_real_crop_viewport() {
+    let mut book = Book::new();
+    book.sections.push(Section {
+        id: SectionId::from_literal("s1"),
+        name: "Hochformate".to_owned(),
+        pages: 1,
+        photos: (0..6)
+            .map(|index| photo(&format!("p{index}"), 500, 1000, Weight::Medium))
+            .collect(),
+    });
+    let plan = solver::solve(&book);
+    assert_invariants(&book, &plan);
+    let cropped = plan.pages[0]
+        .areas
+        .iter()
+        .filter(|area| {
+            let source = book.sections[0]
+                .photos
+                .iter()
+                .find(|photo| photo.id == area.photo_id)
+                .expect("Foto existiert");
+            let uv = cover_crop_uv(area.rect_mm, source.aspect_ratio());
+            uv.h < 1.0 - 1e-9 || uv.w < 1.0 - 1e-9
+        })
+        .count();
+    assert!(
+        cropped > 0,
+        "gestauchte Seite muss einen echten Crop-Viewport nutzen"
+    );
+}
+
+/// Jede Zeile endet bündig an `usable.right()` — kein einseitiger weißer
+/// Streifen rechts und kein Mittelbalken; die Breite wird von den Rahmen
+/// (mit `<cutout>`-Viewport) gefüllt.
+#[test]
+fn rows_fill_usable_width_instead_of_leaving_a_right_strip() {
+    let book = fixture(Settings::default());
+    let plan = solver::solve(&book);
+    for page in &plan.pages {
+        if page.empty {
+            continue;
+        }
+        let usable = solver::usable_rect(&book.settings, page.page_index);
+        let mut rows: Vec<Vec<&PlacedPhoto>> = Vec::new();
+        for area in &page.areas {
+            let position = rows.iter().position(|row| {
+                row.first()
+                    .is_some_and(|first| (first.rect_mm.y - area.rect_mm.y).abs() < EPS)
+            });
+            match position {
+                Some(position) => rows[position].push(area),
+                None => rows.push(vec![area]),
+            }
+        }
+        for row in rows.iter().filter(|row| row.len() >= 2) {
+            let right = row
+                .iter()
+                .map(|area| area.rect_mm.right())
+                .fold(f64::NEG_INFINITY, f64::max);
+            assert!(
+                (right - usable.right()).abs() < EPS,
+                "Zeile auf Seite {} endet bei {right:.2} statt {:.2}",
+                page.page_index,
+                usable.right()
+            );
+        }
+    }
+}
+
+/// Stufe A balanciert die Fotoanzahl aus (früher 1 / 4 / 1 für dieses Buch).
+#[test]
+fn pagination_balances_photo_counts() {
+    let book = fixture(Settings::default());
+    let blocks = solver::paginate(&book.sections[0], &book.settings);
+    let counts: Vec<usize> = blocks.iter().map(Vec::len).collect();
+    eprintln!("Blockgroessen: {counts:?}");
+    assert_eq!(counts.len(), 3);
+    assert_eq!(counts.iter().sum::<usize>(), book.sections[0].photos.len());
+    assert!(
+        counts.iter().all(|&count| (1..=3).contains(&count)),
+        "keine Seite darf mehr als 3 der 6 Fotos bekommen: {counts:?}"
+    );
 }
 
 /// Deterministischer LCG — reproducibility ist Pflicht (fester Seed, L1).

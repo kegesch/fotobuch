@@ -7,7 +7,7 @@
 > **Alles mit `reported`/`inferred` MUSS durch die L3-Probe (`M3a`) bestätigt werden**, bevor
 > Export-Code darauf baut. Neue Erkenntnis ⇒ zuerst diese Datei ändern (Quelle + Datum), dann Code.
 >
-> Stand: 2026-11-30. Die dm-Software ist `dm Fotowelt 8.1.3` (CEWE FOTOWELT Rebranding).
+> Stand: 2026-12-02 (SPEC-19 ergänzt). Die dm-Software ist `dm Fotowelt 8.1.3` (CEWE FOTOWELT Rebranding).
 
 ---
 
@@ -46,6 +46,7 @@
 | **SPEC-10** | `totalpages = Innenseiten + 5`. Gültige Seitenzahlen bei den dokumentierten Hardcover-Matt-Büchern: **26–202 in 4er-Schritten**; Rückenbreite = `base_width + ⌊(pages − 26)/16⌋ × block_width`. Werte stammen aus `products-<n>.xml` der Installation → **aus dem Template lesen, nicht hartcodieren** | `reported` | storyprism README |
 | **SPEC-11** | Geometrie in **0,1 mm** (10 Einheiten/mm), Ursprung oben-links der beschnittenen Seite; Beschnitt 3 mm innen / 10 mm Cover. `<area areatype="imagearea">` → `<position left top width height rotation zposition>` (RotationGrad um den Flächenmittelpunkt), `<image filename="safecontainer:/…"><cutout left top scale/></image>`, `scale` = 0,1 mm pro Pixel | `verified` | storyprism, Knol 2026 (4100×2700 units = 410×270 mm), cewe2pdf-Feldinventar |
 | **SPEC-12** | Bildreferenzen nutzen das Schema `safecontainer:/<Row-Name>` und zeigen auf eine BLOB-Zeile in `Files`. Der Name muss exakt matchen | `reported` | storyprism, Knol 2026 |
+| **SPEC-19** | `<cutout left top width height scale>` beschreibt das **sichtbare Teilrechteck** des Quellbilds in Pixeln: `left`/`top` = Offset, `width`/`height` = Ausschnittsgröße, `scale` = 0,1 mm pro Ausschnitts-Pixel. Ein vom Vollbild abweichender Ausschnitt ist **nicht-destruktiv** (BLOB bleibt vollständig) und in der dm-GUI verschiebbar. **Produktspezifisch → L3-Probe zwingend; bis dahin nur L0–L2 headless geprüft, kein „dm-kompatibel"-Claim** | `inferred` | storyprism README, cewe2pdf MCF-Feldinventar, eigenes `minimal.data.mcf.xml`; Beschluss 2026-12-02 |
 
 ## Nicht im Scope, aber dokumentiert (damit niemand sie „zufällig" einbaut)
 
@@ -64,7 +65,8 @@
 2. `xmltree` parst `data.mcf` in ein DOM. **Alle Nicht-`page`-Knoten bleiben unverändert**
    (Hashvergleich in L2, SPEC-05/09).
 3. `page_mapper.rs` bildet unsere N **Einzelblätter** auf CEWE-Seitenknoten ab (SPEC-06/07/08),
-   klont den ersten `normalpage` als Prototyp und setzt `pagenr`/Koordinaten (SPEC-10/11).
+   klont den ersten `normalpage` als Prototyp und setzt `pagenr`/Koordinaten sowie den
+   nicht-destruktiven `<cutout>`-Ausschnitt (SPEC-10/11/19).
 4. Bilder werden als BLOB-Zeilen geschrieben, `data.mcf` zurückgeschrieben, `application_id`
    gesetzt (SPEC-02), neue `.mcfx` gespeichert.
 5. Padding/Backup (SPEC-13) überlassen wir CEWE.

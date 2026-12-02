@@ -6,7 +6,7 @@
 use std::{collections::HashMap, path::Path};
 
 use crate::kernel::{
-    layout::LayoutPlan,
+    layout::{cover_crop_uv, LayoutPlan},
     model::{Book, Photo},
 };
 
@@ -21,6 +21,9 @@ pub struct MappedArea {
     pub width: f64,
     pub height: f64,
     pub zposition: usize,
+    /// Sichtbares Teilrechteck des Quellbilds in Pixeln (SPEC-11/SPEC-19).
+    pub cutout_left: u32,
+    pub cutout_top: u32,
     pub cutout_width: u32,
     pub cutout_height: u32,
     pub scale: f64,
@@ -101,7 +104,21 @@ pub fn map(book: &Book, plan: &LayoutPlan, template: &Template) -> Result<Mapped
                     area.photo_id
                 ));
             }
-            let scale = width / f64::from(px_w);
+            // SPEC-11 / SPEC-19: `<cutout left top width height scale>`
+            // beschreibt das sichtbare Teilrechteck des Quellbilds in Pixeln;
+            // `scale` = 0,1 mm pro Cutout-Pixel. Nicht-destruktiver, in dm
+            // verschiebbarer Crop-Viewport: die BLOB-Zeile behält das volle
+            // Bild, nur der Ausschnitt wird gesetzt (docs/MCFX_SPEC.md).
+            let uv = cover_crop_uv(area.rect_mm, photo.aspect_ratio());
+            let cutout_left = crop_pixels(uv.x, px_w);
+            let cutout_top = crop_pixels(uv.y, px_h);
+            let cutout_width = crop_pixels(uv.w, px_w)
+                .min(px_w.saturating_sub(cutout_left))
+                .max(1);
+            let cutout_height = crop_pixels(uv.h, px_h)
+                .min(px_h.saturating_sub(cutout_top))
+                .max(1);
+            let scale = width / f64::from(cutout_width);
             if !scale.is_finite() || scale <= 0.0 {
                 return Err(format!("Ungültiger cutout.scale für {}", area.photo_id));
             }
@@ -113,8 +130,10 @@ pub fn map(book: &Book, plan: &LayoutPlan, template: &Template) -> Result<Mapped
                 width,
                 height,
                 zposition: *z,
-                cutout_width: px_w,
-                cutout_height: px_h,
+                cutout_left,
+                cutout_top,
+                cutout_width,
+                cutout_height,
                 scale,
             });
             *z += 1;
@@ -146,6 +165,18 @@ const fn display_pixels(photo: &Photo) -> (u32, u32) {
     } else {
         photo.px
     }
+}
+
+/// Bruch (0..1) einer Quellpixelgröße auf ganze Pixel runden und auf das Bild
+/// klemmen (SPEC-11: Cutout-Koordinaten sind ganzzahlige Pixel).
+#[allow(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss
+)]
+fn crop_pixels(fraction: f64, full: u32) -> u32 {
+    let value = (fraction * f64::from(full)).round().max(0.0);
+    value.min(f64::from(full)) as u32
 }
 
 /// Dateiname und Bytes für die `safecontainer:/…`-Zeile.

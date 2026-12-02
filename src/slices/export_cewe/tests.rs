@@ -79,6 +79,32 @@ fn carrier_rule_matches_spec_08() {
     fs::remove_dir_all(&dir).ok();
 }
 
+/// SPEC-19: Der `<cutout>` ist ein nicht-destruktives Teilrechteck des
+/// Quellbilds — vollständig innerhalb der Pixelgrenzen, kein Strecken.
+#[test]
+fn cutout_is_a_non_destructive_viewport() {
+    let dir = temp_dir("cutout");
+    let template_path = dir.join("template.mcfx");
+    fixture::create_template(&template_path, 6).expect("Template erzeugt");
+    let template = template::Template::load(&template_path).expect("Template lesbar");
+    let book = book_with_pages(&dir, 2);
+    let plan = solver::solve(&book);
+    let mapped = page_mapper::map(&book, &plan, &template).expect("Mapping funktioniert");
+    for area in mapped.pages.iter().flat_map(|page| &page.areas) {
+        assert!(
+            area.cutout_left + area.cutout_width <= 64
+                && area.cutout_top + area.cutout_height <= 64,
+            "Crop liegt im 64×64-Quellbild: {area:?}"
+        );
+        assert!(area.cutout_width > 0 && area.cutout_height > 0 && area.scale > 0.0);
+        assert!(
+            (f64::from(area.cutout_width) * area.scale - area.width).abs() < 1e-6,
+            "scale bildet den Ausschnitt verzerrungsfrei auf die Rahmenbreite ab"
+        );
+    }
+    fs::remove_dir_all(&dir).ok();
+}
+
 #[test]
 fn only_millimetres_are_multiplied_by_ten() {
     let dir = temp_dir("units");

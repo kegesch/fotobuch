@@ -1,6 +1,14 @@
 //! Preview-Canvas: Einzelblätter paarweise nebeneinander, weiße Blätter,
 //! echte Seitenverhältnisse, Falzlinie, Seitennummern, Warn-Badges.
 //!
+//! Die Paarung folgt SPEC-08 (`docs/MCFX_SPEC.md`): Seite 1 liegt als einzelne
+//! **rechte** Seite neben der leeren Innenseite vorn, danach folgen Spreads
+//! `(2,3), (4,5), …`; eine verbleibende letzte gerade Seite steht allein links.
+//! Nur so liegt `gutter_mm` (Innenrand zur Falz, AGENTS.md §4) an der Falz und
+//! nicht an den Außenrändern. `layout` und `export_cewe` paaren genauso; die
+//! Vorschau darf nicht abweichen, sonst wirken die Außenränder zu breit und die
+//! Falz zu schmal.
+//!
 //! Bewusst **kein** Buch-Rendering: keine Schriften im Layout, kein Beschnitt,
 //! kein CMYK (PLAN.md Kapitel 4).
 
@@ -10,7 +18,7 @@ use eframe::egui::{self, Color32, Pos2, Rect as EguiRect, Stroke, Ui, Vec2};
 
 use crate::kernel::{
     events::{Event, ThumbData},
-    layout::{LayoutPlan, PageLayout},
+    layout::{cover_crop_uv, LayoutPlan, PageLayout},
     model::{Book, PhotoId},
     state::AppState,
 };
@@ -79,6 +87,34 @@ pub fn handle(event: &Event, ui: &mut UiState) -> bool {
     false
 }
 
+/// Paart die Einzelblätter für die Vorschau nach SPEC-08.
+///
+/// Rückgabe: 0-basierte Indizes in `LayoutPlan.pages` pro Spread, `(links,
+/// rechts)`. `None` = leere Innenseite des Umschlags bzw. leere letzte
+/// Innenseite (SPEC-06/08) — bewusst als weißes Blatt gezeichnet, nicht als
+/// dunkler Fehlerplatzhalter.
+///
+/// Seite 1 (Index 0) ist eine einzelne **rechte** Seite, danach folgen
+/// `(2,3), (4,5), …`. Damit liegt der in `usable_rect` gesetzte `gutter_mm`
+/// auf der Falzseite statt außen (AGENTS.md §4). `layout` und `export_cewe`
+/// verwenden dieselbe Paarung; dies ist rein eine **Darstellungs**-Änderung,
+/// der `LayoutPlan` und die Export-Koordinaten bleiben unangetastet.
+#[must_use]
+pub fn spread_indices(page_count: usize) -> Vec<(Option<usize>, Option<usize>)> {
+    let mut spreads = Vec::new();
+    if page_count == 0 {
+        return spreads;
+    }
+    spreads.push((None, Some(0)));
+    let mut index = 1;
+    while index < page_count {
+        let right = (index + 1 < page_count).then_some(index + 1);
+        spreads.push((Some(index), right));
+        index += 2;
+    }
+    spreads
+}
+
 /// Zeichnet den Canvas.
 pub fn ui(ui: &mut Ui, state: &AppState, ui_state: &mut UiState) {
     ui_state.ingest(ui.ctx());
@@ -91,6 +127,7 @@ pub fn ui(ui: &mut Ui, state: &AppState, ui_state: &mut UiState) {
             state.layout.as_ref().map_or(0, |p| p.pages.len())
         ));
     });
+    ui.label("Paarung nach SPEC-08: Seite 1 einzeln rechts, dann (2,3), (4,5), …");
     ui.separator();
 
     let Some(plan) = &state.layout else {
@@ -107,7 +144,7 @@ pub fn ui(ui: &mut Ui, state: &AppState, ui_state: &mut UiState) {
         let spread_w = page_w * 2.0 + gap;
         let spread_h = base + 34.0;
 
-        for pair in plan.pages.chunks(2) {
+        for (left_index, right_index) in spread_indices(plan.pages.len()) {
             let (rect, _) =
                 ui.allocate_exact_size(Vec2::new(spread_w, spread_h), egui::Sense::hover());
             let painter = ui.painter();
@@ -118,13 +155,18 @@ pub fn ui(ui: &mut Ui, state: &AppState, ui_state: &mut UiState) {
                 Vec2::new(page_w, base),
             );
 
-            for (slot, page) in [(left, pair.first()), (right, pair.get(1))] {
-                if let Some(page) = page {
+            for (slot, index) in [(left, left_index), (right, right_index)] {
+                // `page_index` ist sektionslokal; die Spread-Paarung ist global.
+                // Die Beschriftung folgt deshalb dem globalen Blattindex, damit
+                // z. B. Spread (2,3) auch „Seite 2 | Seite 3" zeigt.
+                let placed =
+                    index.and_then(|index| plan.pages.get(index).map(|page| (index + 1, page)));
+                if let Some((page_number, page)) = placed {
                     draw_page(painter, &state.book, page, slot, &ui_state.textures);
                     let text = format!(
                         "{} · Seite {}",
                         section_name(&state.book, page),
-                        page.page_index
+                        page_number
                     );
                     painter.text(
                         slot.min + Vec2::new(0.0, base + 4.0),
@@ -135,7 +177,7 @@ pub fn ui(ui: &mut Ui, state: &AppState, ui_state: &mut UiState) {
                     );
                     draw_warnings(painter, &state.book, page, slot);
                 } else {
-                    painter.rect_filled(slot, 0.0, Color32::from_gray(28));
+                    draw_empty_inner_page(painter, slot);
                 }
             }
             let fold_x = left.max.x + gap / 2.0;
@@ -182,16 +224,37 @@ fn draw_page(
             Vec2::new(as_f32(area.rect_mm.w * sx), as_f32(area.rect_mm.h * sy)),
         );
         if let Some(texture) = textures.get(&area.photo_id) {
-            painter.image(
-                texture.id(),
-                rect,
-                EguiRect::from_min_max(Pos2::new(0.0, 0.0), Pos2::new(1.0, 1.0)),
-                Color32::WHITE,
+            // Kein Strecken: derselbe zentrierte `<cutout>`-Viewport wie im
+            // Export (SPEC-11), abgeleitet aus Rahmen + Textur-Seitenverhältnis.
+            let uv = cover_crop_uv(area.rect_mm, texture_aspect(texture));
+            let uv_rect = EguiRect::from_min_max(
+                Pos2::new(as_f32(uv.x), as_f32(uv.y)),
+                Pos2::new(as_f32(uv.right()), as_f32(uv.bottom())),
             );
+            painter.image(texture.id(), rect, uv_rect, Color32::WHITE);
         } else {
             painter.rect_filled(rect, 0.0, Color32::from_gray(200));
         }
     }
+}
+
+/// Leere Innenseite des Umschlags bzw. letzte leere Innenseite (SPEC-06/08):
+/// weißes Blatt mit dezentem Rand, kein dunkler Fehlerplatzhalter.
+fn draw_empty_inner_page(painter: &egui::Painter, slot: EguiRect) {
+    painter.rect_filled(slot, 0.0, Color32::from_gray(248));
+    painter.rect_stroke(
+        slot,
+        0.0,
+        Stroke::new(1.0_f32, Color32::from_gray(200)),
+        egui::StrokeKind::Middle,
+    );
+    painter.text(
+        slot.center(),
+        egui::Align2::CENTER_CENTER,
+        "leere Innenseite",
+        egui::FontId::proportional(12.0),
+        Color32::from_gray(170),
+    );
 }
 
 fn draw_warnings(painter: &egui::Painter, book: &Book, page: &PageLayout, slot: EguiRect) {
@@ -236,6 +299,15 @@ fn draw_warnings(painter: &egui::Painter, book: &Book, page: &PageLayout, slot: 
 #[allow(clippy::cast_precision_loss, clippy::cast_possible_truncation)]
 const fn as_f32(value: f64) -> f32 {
     value as f32
+}
+
+/// Seitenverhältnis der (bereits dekodierten) Textur. Kontrollierte
+/// `usize → f64`-Umrechnung; die Textur ist mindestens 1 px groß.
+#[allow(clippy::cast_precision_loss)]
+fn texture_aspect(texture: &egui::TextureHandle) -> f64 {
+    let [width, height] = texture.size();
+    let (width, height) = (width.max(1), height.max(1));
+    (width as f64) / (height as f64)
 }
 
 /// Referenz auf den Plan — für die Composition Root (kein Slice-Import nötig).

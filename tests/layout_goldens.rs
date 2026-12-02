@@ -1,10 +1,18 @@
 //! L1-Golden-Test: feste Fixture, deterministischer Solver, diffbarer Snapshot.
-#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::cast_precision_loss
+)]
 
 use std::{fs, path::Path};
 
 use fotobuch::{
-    kernel::model::{Book, Photo, PhotoId, Section, SectionId, Settings, Weight},
+    kernel::{
+        layout::LayoutPlan,
+        model::{Book, Photo, PhotoId, Section, SectionId, Settings, Weight},
+    },
     slices::layout::solver,
 };
 
@@ -35,6 +43,38 @@ fn fixture() -> Book {
         ],
     });
     book
+}
+
+/// Füllgrad des Goldens (Nutzfläche abzüglich Ränder/Falz). Ohne Cropping und
+/// Strecken bleibt eine geometrische Obergrenze, deshalb 70 % pro Seite und
+/// 85 % im Mittel statt 100 %.
+fn page_fills(plan: &LayoutPlan, settings: &Settings) -> Vec<f64> {
+    let usable = solver::usable_rect(settings, 1);
+    plan.pages
+        .iter()
+        .filter(|page| !page.empty)
+        .map(|page| {
+            let covered: f64 = page.areas.iter().map(|area| area.rect_mm.area()).sum();
+            covered / usable.area()
+        })
+        .collect()
+}
+
+#[test]
+fn golden_pages_are_densely_filled() {
+    let book = fixture();
+    let plan = solver::solve(&book);
+    let fills = page_fills(&plan, &book.settings);
+    assert!(
+        fills.iter().all(|&fill| fill >= 0.70),
+        "jede Seite muss mind. 70 % der Nutzfläche belegen: {fills:?}"
+    );
+    let average = fills.iter().sum::<f64>() / fills.len() as f64;
+    assert!(
+        average >= 0.85,
+        "Golden-Mittelwert {:.1} % unter 85 %: {fills:?}",
+        average * 100.0
+    );
 }
 
 #[test]

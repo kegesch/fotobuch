@@ -41,6 +41,55 @@ fn import_ignores_duplicates_and_missing_files() {
 }
 
 #[test]
+fn sync_used_adds_used_paths_only_once() {
+    let mut state = state_with_section();
+    state.book.sections[0]
+        .photos
+        .push(crate::kernel::model::Photo {
+            id: crate::kernel::model::PhotoId::from_literal("p1"),
+            path: std::path::PathBuf::from("C:/Bilder/a.jpg"),
+            px: (10, 10),
+            exif_rot: 0,
+            weight: crate::kernel::model::Weight::Medium,
+        });
+    let mut ui = UiState::default();
+    use_case::sync_used(&mut ui, &state);
+    use_case::sync_used(&mut ui, &state);
+    assert_eq!(ui.library.len(), 1);
+    assert_eq!(
+        ui.library[0].path,
+        std::path::PathBuf::from("C:/Bilder/a.jpg")
+    );
+}
+
+#[test]
+fn open_folder_collects_only_image_files() {
+    let dir = std::env::temp_dir().join(format!("fotobuch-lib-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("Temp-Verzeichnis anlegbar");
+    for name in ["a.JPG", "b.png", "c.webp", "notes.txt"] {
+        std::fs::write(dir.join(name), b"x").expect("Test-Datei schreibbar");
+    }
+    std::fs::create_dir_all(dir.join("sub")).expect("Unterordner anlegbar");
+
+    let state = AppState::default();
+    let mut ui = UiState::default();
+    let count = use_case::open_folder(&mut ui, &state, &dir).expect("Ordner lesbar");
+    assert_eq!(count, 3);
+    assert_eq!(ui.library.len(), 3);
+    assert!(ui.library.iter().all(|entry| {
+        let ext = entry
+            .path
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        matches!(ext.as_str(), "jpg" | "png" | "webp")
+    }));
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
 fn reorder_photos() {
     let mut state = state_with_section();
     state.book.sections[0].photos = vec![

@@ -1,16 +1,28 @@
 //! Composition Root: eframe-App, Slice-Registry und Event-Bus (`VecDeque`).
 //!
+//! Layout der Oberfläche (Nutzervorgabe):
+//! * **links** (`SidePanel`): ausschließlich die Bilder-Ablage (`photos`).
+//! * **Mitte** (`CentralPanel`): Sektionen mit Buchvorschau (`board`), jeweils
+//!   ein „+ Sektion"-Button dazwischen; Drop-Ziel für Bilder; Klick auf ein
+//!   Bild öffnet die Bildoptionen.
+//! * **oben**: Projekt-Aktionen, Status, Tore zu Einstellungen/Export (als
+//!   Fenster, damit links nichts anderes steht).
+//!
 //! Alle Fachlogik liegt in `fotobuch::slices`; dieses Modul verdrahtet nur.
 
-use std::collections::VecDeque;
+use std::{collections::VecDeque, path::PathBuf};
 
 use eframe::egui;
 use fotobuch::{
-    kernel::{events::Event, state::AppState},
+    kernel::{
+        events::Event,
+        model::{PhotoId, SectionId},
+        state::AppState,
+    },
     slices::{export_cewe, layout, photos, preview, project, sections, settings, weights},
 };
 
-/// Die App: gemeinsamer State, Event-Queue und UI-Zustände der zustandsbehafteten Slices.
+/// Die App: gemeinsamer State, Event-Queue und UI-Zustände der Slices.
 #[derive(Default)]
 struct App {
     state: AppState,
@@ -18,6 +30,10 @@ struct App {
     project_ui: project::ui::UiState,
     photos_ui: photos::ui::UiState,
     preview_ui: preview::ui::UiState,
+    show_settings: bool,
+    show_export: bool,
+    /// Ausgewähltes Foto für die Bildoptionen (transienter UI-Zustand).
+    selected: Option<(SectionId, PhotoId)>,
 }
 
 impl App {
@@ -67,6 +83,21 @@ impl App {
             }
         }
     }
+
+    /// Verwirft eine Auswahl, deren Foto inzwischen entfernt wurde.
+    fn prune_selection(&mut self) {
+        let Some((section_id, photo_id)) = self.selected.clone() else {
+            return;
+        };
+        let exists = self
+            .state
+            .book
+            .section(&section_id)
+            .is_some_and(|section| section.photos.iter().any(|photo| photo.id == photo_id));
+        if !exists {
+            self.selected = None;
+        }
+    }
 }
 
 impl eframe::App for App {
@@ -85,37 +116,131 @@ impl eframe::App for App {
         self.drain_events();
         layout::use_case::tick(&self.state, &mut self.events);
         self.drain_events();
+        self.prune_selection();
 
         egui::TopBottomPanel::top("top").show(ctx, |ui| {
             project::ui::ui(ui, &self.state, &mut self.events, &self.project_ui);
-            let color = if self.state.status_is_error {
-                egui::Color32::from_rgb(230, 90, 90)
-            } else {
-                egui::Color32::from_gray(190)
-            };
-            ui.colored_label(color, &self.state.status);
+            ui.horizontal(|ui| {
+                ui.toggle_value(&mut self.show_settings, "Einstellungen");
+                ui.toggle_value(&mut self.show_export, "Export (.mcfx)");
+                let color = if self.state.status_is_error {
+                    egui::Color32::from_rgb(230, 90, 90)
+                } else {
+                    egui::Color32::from_gray(190)
+                };
+                ui.colored_label(color, &self.state.status);
+            });
         });
 
-        egui::SidePanel::left("links")
-            .default_width(330.0)
+        // Breite begrenzen: ein SidePanel misst seinen Inhalt in einem
+        // Sizing-Pass mit unbegrenzter Breite; ohne Obergrenze wächst es auf
+        // die ganze Fensterbreite, sobald ein Raster viele Kacheln hat.
+        egui::SidePanel::left("bilder")
+            .default_width(360.0)
+            .min_width(260.0)
+            .max_width(480.0)
+            .resizable(true)
             .show(ctx, |ui| {
-                egui::ScrollArea::vertical().show(ui, |ui| {
-                    sections::ui::ui(ui, &mut self.state, &mut self.events);
-                    ui.separator();
-                    photos::ui::ui(ui, &mut self.state, &mut self.events, &mut self.photos_ui);
-                    ui.separator();
-                    weights::ui::ui(ui, &mut self.state, &mut self.events);
-                    ui.separator();
-                    settings::ui::ui(ui, &mut self.state, &mut self.events);
-                    ui.separator();
-                    export_cewe::ui::ui(ui, &self.state, &mut self.events);
-                });
+                photos::ui::ui(ui, &self.state, &mut self.events, &mut self.photos_ui);
             });
 
         egui::CentralPanel::default().show(ctx, |ui| {
-            preview::ui::ui(ui, &self.state, &mut self.preview_ui);
+            board(
+                ui,
+                &self.state,
+                &mut self.events,
+                &mut self.preview_ui,
+                &mut self.selected,
+            );
         });
+
+        if self.show_settings {
+            let mut open = self.show_settings;
+            egui::Window::new("Einstellungen")
+                .open(&mut open)
+                .show(ctx, |ui| {
+                    settings::ui::ui(ui, &mut self.state, &mut self.events);
+                });
+            self.show_settings = open;
+        }
+        if self.show_export {
+            let mut open = self.show_export;
+            egui::Window::new("Export (.mcfx)")
+                .open(&mut open)
+                .show(ctx, |ui| {
+                    export_cewe::ui::ui(ui, &self.state, &mut self.events);
+                });
+            self.show_export = open;
+        }
+        if self.selected.is_some() {
+            let mut open = true;
+            egui::Window::new("Bildoptionen")
+                .resizable(false)
+                .open(&mut open)
+                .show(ctx, |ui| {
+                    weights::ui::photo_options(
+                        ui,
+                        &self.state,
+                        &mut self.events,
+                        &mut self.selected,
+                    );
+                });
+            if !open {
+                self.selected = None;
+            }
+        }
     }
+}
+
+/// Hauptfläche: Sektionen als Karten mit kompakter Buchvorschau.
+///
+/// Jede Karte ist eine `dnd_drop_zone` für die `PathBuf`-Payload der linken
+/// Bilder-Ablage; ein Drop meldet `PhotosAdd`. Ein Klick auf ein Bild wird als
+/// Auswahl nach oben gereicht (`selected`). Die einzelnen Widgets kommen aus
+/// den Slices — hier wird nur verdrahtet (VSA, AGENTS.md §3).
+fn board(
+    ui: &mut egui::Ui,
+    state: &AppState,
+    events: &mut VecDeque<Event>,
+    preview_ui: &mut preview::ui::UiState,
+    selected: &mut Option<(SectionId, PhotoId)>,
+) {
+    ui.horizontal(|ui| {
+        ui.heading("Fotobuch");
+        preview::ui::zoom_slider(ui, preview_ui);
+        ui.label(format!("{} Seiten", state.book.total_pages()));
+    });
+    ui.label(
+        "Bilder links per Drag & Drop auf eine Sektion ziehen · auf ein Bild klicken → Optionen",
+    );
+    ui.separator();
+
+    egui::ScrollArea::vertical().show(ui, |ui| {
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 12.0;
+            if state.book.sections.is_empty() {
+                sections::ui::add_button(ui, state, events);
+                ui.label("Noch keine Sektion vorhanden.");
+            } else {
+                for index in 0..state.book.sections.len() {
+                    let section_id = state.book.sections[index].id.clone();
+                    let frame = egui::Frame::group(ui.style());
+                    let (inner, dropped) = ui.dnd_drop_zone::<PathBuf, _>(frame, |ui| {
+                        sections::ui::section_header(ui, state, events, index);
+                        preview::ui::section_pages(ui, state, preview_ui, &section_id)
+                    });
+                    if let Some(photo) = inner.inner {
+                        *selected = Some(photo);
+                    }
+                    if let Some(path) = dropped {
+                        events
+                            .push_back(Event::PhotosAdd(section_id.clone(), vec![(*path).clone()]));
+                    }
+                    sections::ui::add_button(ui, state, events);
+                }
+            }
+        });
+    });
 }
 
 fn main() -> eframe::Result<()> {

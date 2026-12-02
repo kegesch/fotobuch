@@ -1,35 +1,61 @@
-//! Thumbnail-Loader des `photos`-Slices: 256 px RGBA8 in einem Hintergrundthread
-//! (`std::thread` + mpsc, kein Async-Framework — AGENTS.md §3).
+//! Thumbnail-Loader des `photos`-Slices: 256 px RGBA8 in einem kleinen
+//! Thread-Pool (`std::thread` + mpsc, kein Async-Framework — AGENTS.md §3).
+//!
+//! `image::open` dekodiert ein Foto zunächst **vollständig**, bevor verkleinert
+//! wird; bei Kamera-JPEGs mit hoher Auflösung ist das pro Bild teuer. Deshalb:
+//! * mehrere Worker-Threads statt eines (paralleler Durchsatz),
+//! * **Dedupe pro Pfad**: ein Bild, das zugleich in der Ablage und in einer
+//!   Sektion liegt, wird nur **einmal** dekodiert und an alle Foto-IDs verteilt,
+//! * Ergebnis-Cache: erneute Anfragen (z. B. nach „Ordner öffnen") sind sofort
+//!   fertig, ohne erneuten Decode.
 
 use std::{
-    collections::HashSet,
-    path::PathBuf,
-    sync::mpsc::{self, Receiver, Sender},
+    collections::{HashMap, HashSet, VecDeque},
+    path::{Path, PathBuf},
+    sync::{
+        mpsc::{self, Receiver, Sender},
+        Arc, Mutex,
+    },
     thread,
 };
 
 use crate::kernel::{events::ThumbData, model::PhotoId};
 
-/// Anfrage an den Loader.
+/// Ein Decode-Auftrag. Nur der Pfad — die Foto-IDs verwaltet der Hauptthread,
+/// damit ein Pfad mehreren IDs zugeordnet werden kann.
 #[derive(Debug)]
-pub struct ThumbRequest {
-    pub id: PhotoId,
-    pub path: PathBuf,
+struct Job {
+    path: PathBuf,
 }
 
-/// Fertiges Vorschaubild (oder Fehler) aus dem Loader.
+/// Rohes Ergebnis eines Workers (noch ohne Foto-ID).
+#[derive(Debug)]
+struct WorkerResult {
+    path: PathBuf,
+    data: Result<ThumbData, String>,
+}
+
+/// Fertiges Vorschaubild (oder Fehler) für eine Foto-ID.
 #[derive(Debug)]
 pub struct ThumbResult {
     pub id: PhotoId,
     pub data: Result<ThumbData, String>,
 }
 
-/// Hintergrund-Loader mit Request-/Result-Kanälen.
+/// Hintergrund-Loader mit Thread-Pool, Pfad-Dedupe und Ergebnis-Cache.
 #[derive(Debug)]
 pub struct ThumbLoader {
-    request_tx: Sender<ThumbRequest>,
-    result_rx: Receiver<ThumbResult>,
-    requested: HashSet<PhotoId>,
+    jobs_tx: Sender<Job>,
+    results_rx: Receiver<WorkerResult>,
+    /// Bereits dekodierte Pfade → sofortige Antwort bei erneuter Anfrage.
+    cache: HashMap<PathBuf, Result<ThumbData, String>>,
+    /// In Arbeit: Pfad → alle Foto-IDs, die auf das Ergebnis warten.
+    waiting: HashMap<PathBuf, Vec<PhotoId>>,
+    /// Schon bearbeitete IDs: verhindert, dass der Frame-laufende Aufruf von
+    /// `request_thumbnails` bei Cache-Treffern jeden Frame ein Ergebnis erzeugt.
+    seen: HashSet<PhotoId>,
+    /// Abholbereite Ergebnisse für den Hauptthread.
+    ready: VecDeque<ThumbResult>,
 }
 
 impl Default for ThumbLoader {
@@ -39,42 +65,106 @@ impl Default for ThumbLoader {
 }
 
 impl ThumbLoader {
-    /// Startet den Decode-Thread.
+    /// Startet den Decode-Thread-Pool.
     #[must_use]
     pub fn new() -> Self {
-        let (request_tx, request_rx) = mpsc::channel::<ThumbRequest>();
-        let (result_tx, result_rx) = mpsc::channel::<ThumbResult>();
-        thread::spawn(move || {
-            for request in request_rx {
-                let data = decode_thumbnail(&request.path);
-                let _ = result_tx.send(ThumbResult {
-                    id: request.id,
-                    data,
-                });
-            }
-        });
+        let (jobs_tx, jobs_rx) = mpsc::channel::<Job>();
+        let (results_tx, results_rx) = mpsc::channel::<WorkerResult>();
+        let shared_rx = Arc::new(Mutex::new(jobs_rx));
+        for _ in 0..worker_count() {
+            let rx = Arc::clone(&shared_rx);
+            let tx = results_tx.clone();
+            thread::spawn(move || worker_loop(rx, tx));
+        }
+        drop(results_tx);
         Self {
-            request_tx,
-            result_rx,
-            requested: HashSet::new(),
+            jobs_tx,
+            results_rx,
+            cache: HashMap::new(),
+            waiting: HashMap::new(),
+            seen: HashSet::new(),
+            ready: VecDeque::new(),
         }
     }
 
-    /// Fordert ein Thumbnail an (idempotent pro Foto-ID).
+    /// Fordert ein Thumbnail an. Pro `(id)` genau eine Auslieferung; pro Pfad
+    /// genau **ein** Decode-Auftrag. Weitere IDs hängen am selben Ergebnis.
     pub fn request(&mut self, id: PhotoId, path: PathBuf) {
-        if self.requested.insert(id.clone()) {
-            let _ = self.request_tx.send(ThumbRequest { id, path });
+        if !self.seen.insert(id.clone()) {
+            return;
         }
+        if let Some(data) = self.cache.get(&path) {
+            self.ready.push_back(ThumbResult {
+                id,
+                data: data.clone(),
+            });
+            return;
+        }
+        if let Some(ids) = self.waiting.get_mut(&path) {
+            ids.push(id);
+            return;
+        }
+        self.waiting.insert(path.clone(), vec![id]);
+        let _ = self.jobs_tx.send(Job { path });
     }
 
-    /// Nimmt das nächste fertige Thumbnail entgegen, falls vorhanden.
-    #[must_use]
-    pub fn try_recv(&self) -> Option<ThumbResult> {
-        self.result_rx.try_recv().ok()
+    /// Nimmt das nächste fertige Thumbnail entgegen. Verdaut zunächst alle
+    /// eingetroffenen Worker-Ergebnisse (Broadcast an die wartenden IDs) und
+    /// liefert dann ein Ergebnis aus der Warteschlange.
+    pub fn try_recv(&mut self) -> Option<ThumbResult> {
+        while let Ok(result) = self.results_rx.try_recv() {
+            let WorkerResult { path, data } = result;
+            self.cache.insert(path.clone(), data.clone());
+            if let Some(ids) = self.waiting.remove(&path) {
+                for id in ids {
+                    self.ready.push_back(ThumbResult {
+                        id,
+                        data: data.clone(),
+                    });
+                }
+            }
+        }
+        self.ready.pop_front()
     }
 }
 
-fn decode_thumbnail(path: &PathBuf) -> Result<ThumbData, String> {
+/// 2–4 Worker: genug für parallelen Durchsatz, ohne Dutzende Threads zu
+/// starten. `available_parallelism` ist auf allen Zielplattformen verfügbar.
+fn worker_count() -> usize {
+    thread::available_parallelism().map_or(2, |count| count.get().clamp(2, 4))
+}
+
+/// `thread::spawn` verlangt `'static`-Captures, deshalb werden `Arc` und
+/// `Sender` bewusst by-value übergeben (gezielte Ausnahme von
+/// `needless_pass_by_value`).
+#[allow(clippy::needless_pass_by_value)]
+fn worker_loop(rx: Arc<Mutex<Receiver<Job>>>, tx: Sender<WorkerResult>) {
+    loop {
+        // Sperre nur für `recv` halten und danach sofort freigeben, damit die
+        // anderen Worker parallel dekodieren können.
+        let job = {
+            let Ok(guard) = rx.lock() else {
+                break;
+            };
+            let Ok(job) = guard.recv() else {
+                break;
+            };
+            job
+        };
+        let data = decode_thumbnail(&job.path);
+        if tx
+            .send(WorkerResult {
+                path: job.path,
+                data,
+            })
+            .is_err()
+        {
+            break;
+        }
+    }
+}
+
+fn decode_thumbnail(path: &Path) -> Result<ThumbData, String> {
     let image = image::open(path).map_err(|error| error.to_string())?;
     let small = image.thumbnail(256, 256);
     let rgba = small.to_rgba8();
@@ -82,7 +172,7 @@ fn decode_thumbnail(path: &PathBuf) -> Result<ThumbData, String> {
     Ok(ThumbData {
         width,
         height,
-        rgba: std::sync::Arc::new(rgba.into_raw()),
+        rgba: Arc::new(rgba.into_raw()),
     })
 }
 
@@ -90,21 +180,68 @@ fn decode_thumbnail(path: &PathBuf) -> Result<ThumbData, String> {
 mod tests {
     use super::*;
 
+    fn collect(loader: &mut ThumbLoader, wanted: usize) -> Vec<ThumbResult> {
+        let mut got = Vec::new();
+        for _ in 0..200_000 {
+            if let Some(received) = loader.try_recv() {
+                got.push(received);
+            }
+            if got.len() >= wanted {
+                break;
+            }
+            std::thread::yield_now();
+        }
+        got
+    }
+
     #[test]
     fn loader_reports_missing_file() {
         let mut loader = ThumbLoader::new();
         let id = PhotoId::from_literal("missing");
         loader.request(id.clone(), PathBuf::from("C:/gibt-es-nicht/xyz.jpg"));
-        let mut result = None;
-        for _ in 0..100_000 {
-            if let Some(received) = loader.try_recv() {
-                result = Some(received);
-                break;
-            }
-            std::thread::yield_now();
+        let got = collect(&mut loader, 1);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].id, id);
+        assert!(got[0].data.is_err());
+    }
+
+    #[test]
+    fn one_path_feeds_all_waiting_ids() {
+        let mut loader = ThumbLoader::new();
+        let path = PathBuf::from("C:/gibt-es-nicht/dedupe.jpg");
+        let a = PhotoId::from_literal("a");
+        let b = PhotoId::from_literal("b");
+        loader.request(a.clone(), path.clone());
+        loader.request(b.clone(), path);
+        let got = collect(&mut loader, 2);
+        assert_eq!(got.len(), 2, "beide IDs erhalten dasselbe Ergebnis");
+        let ids: HashSet<&PhotoId> = got.iter().map(|result| &result.id).collect();
+        assert!(ids.contains(&a) && ids.contains(&b));
+    }
+
+    #[test]
+    fn cached_path_is_delivered_without_new_decode() {
+        let mut loader = ThumbLoader::new();
+        let path = PathBuf::from("C:/gibt-es-nicht/cache.jpg");
+        loader.request(PhotoId::from_literal("first"), path.clone());
+        assert_eq!(collect(&mut loader, 1).len(), 1);
+
+        // Neue ID, gleicher Pfad: sofort aus dem Cache, kein Worker nötig.
+        loader.request(PhotoId::from_literal("second"), path);
+        let got = collect(&mut loader, 1);
+        assert_eq!(got.len(), 1);
+        assert_eq!(got[0].id, PhotoId::from_literal("second"));
+    }
+
+    #[test]
+    fn repeated_request_does_not_spam_results() {
+        let mut loader = ThumbLoader::new();
+        let path = PathBuf::from("C:/gibt-es-nicht/spam.jpg");
+        let id = PhotoId::from_literal("once");
+        for _ in 0..10 {
+            loader.request(id.clone(), path.clone());
         }
-        let result = result.expect("Loader antwortet");
-        assert_eq!(result.id, id);
-        assert!(result.data.is_err());
+        let got = collect(&mut loader, 1);
+        assert_eq!(got.len(), 1, "eine ID wird genau einmal ausgeliefert");
     }
 }

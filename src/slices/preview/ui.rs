@@ -1,16 +1,15 @@
-//! Preview-Canvas: Einzelblätter paarweise nebeneinander, weiße Blätter,
-//! echte Seitenverhältnisse, Falzlinie, Seitennummern, Warn-Badges.
+//! Buchvorschau je Sektion in der Hauptfläche.
 //!
-//! Die Paarung folgt SPEC-08 (`docs/MCFX_SPEC.md`): Seite 1 liegt als einzelne
-//! **rechte** Seite neben der leeren Innenseite vorn, danach folgen Spreads
-//! `(2,3), (4,5), …`; eine verbleibende letzte gerade Seite steht allein links.
-//! Nur so liegt `gutter_mm` (Innenrand zur Falz, AGENTS.md §4) an der Falz und
-//! nicht an den Außenrändern. `layout` und `export_cewe` paaren genauso; die
-//! Vorschau darf nicht abweichen, sonst wirken die Außenränder zu breit und die
-//! Falz zu schmal.
+//! `section_pages` rendert die Einzelblätter einer Sektion als kompakte,
+//! seitenverhältnistreue weiße Blätter. Jedes platzierte Foto ist anklickbar
+//! (`ui.interact`), damit die Composition Root die Bildoptionen öffnen kann.
+//! Wie im Export wird der sichtbare Ausschnitt über `cover_crop_uv`
+//! (SPEC-11/19) abgeleitet — **kein Strecken**, die Bilddaten bleiben
+//! vollständig. Bewusst kein Buch-Rendering: keine Schriften im Layout, kein
+//! Beschnitt, kein CMYK (PLAN.md Kapitel 4).
 //!
-//! Bewusst **kein** Buch-Rendering: keine Schriften im Layout, kein Beschnitt,
-//! kein CMYK (PLAN.md Kapitel 4).
+//! `LayoutPlan` bleibt der einzige Vertrag (AGENTS.md §3.5): Vorschau und
+//! `export_cewe` lesen dieselben `rect_mm`.
 
 use std::collections::HashMap;
 
@@ -18,8 +17,8 @@ use eframe::egui::{self, Color32, Pos2, Rect as EguiRect, Stroke, Ui, Vec2};
 
 use crate::kernel::{
     events::{Event, ThumbData},
-    layout::{cover_crop_uv, LayoutPlan, PageLayout},
-    model::{Book, PhotoId},
+    layout::{cover_crop_uv, LayoutPlan, PageLayout, Rect},
+    model::{PhotoId, SectionId, Settings},
     state::AppState,
 };
 
@@ -87,18 +86,19 @@ pub fn handle(event: &Event, ui: &mut UiState) -> bool {
     false
 }
 
+/// Zoom-Regler für die Buchvorschau (in der Kopfzeile der Hauptfläche).
+pub fn zoom_slider(ui: &mut Ui, ui_state: &mut UiState) {
+    ui.add(egui::Slider::new(&mut ui_state.zoom, 0.4..=2.0).text("Zoom ×"));
+}
+
 /// Paart die Einzelblätter für die Vorschau nach SPEC-08.
 ///
 /// Rückgabe: 0-basierte Indizes in `LayoutPlan.pages` pro Spread, `(links,
 /// rechts)`. `None` = leere Innenseite des Umschlags bzw. leere letzte
-/// Innenseite (SPEC-06/08) — bewusst als weißes Blatt gezeichnet, nicht als
-/// dunkler Fehlerplatzhalter.
-///
-/// Seite 1 (Index 0) ist eine einzelne **rechte** Seite, danach folgen
-/// `(2,3), (4,5), …`. Damit liegt der in `usable_rect` gesetzte `gutter_mm`
-/// auf der Falzseite statt außen (AGENTS.md §4). `layout` und `export_cewe`
-/// verwenden dieselbe Paarung; dies ist rein eine **Darstellungs**-Änderung,
-/// der `LayoutPlan` und die Export-Koordinaten bleiben unangetastet.
+/// Innenseite. Seite 1 (Index 0) ist eine einzelne **rechte** Seite, danach
+/// folgen `(2,3), (4,5), …`. Diese Referenz-Paarung wird von den Vorschau-
+/// Tests gegen `gutter_mm` an der Falz geprüft; die sektionsweise Darstellung
+/// (`section_pages`) ordnet die Blätter stattdessen pro Sektion an.
 #[must_use]
 pub fn spread_indices(page_count: usize) -> Vec<(Option<usize>, Option<usize>)> {
     let mut spreads = Vec::new();
@@ -115,94 +115,93 @@ pub fn spread_indices(page_count: usize) -> Vec<(Option<usize>, Option<usize>)> 
     spreads
 }
 
-/// Zeichnet den Canvas.
-pub fn ui(ui: &mut Ui, state: &AppState, ui_state: &mut UiState) {
+/// Rendert die Seiten einer Sektion als kompakte Buchvorschau.
+///
+/// Ein Klick auf ein platziertes Bild liefert `(SectionId, PhotoId)` für die
+/// Bildoptionen. Ist noch kein `LayoutPlan` vorhanden, werden `section.pages`
+/// leere Platzhalter gezeigt (eine neue Sektion hat standardmäßig eine Seite).
+#[must_use]
+pub fn section_pages(
+    ui: &mut Ui,
+    state: &AppState,
+    ui_state: &mut UiState,
+    section_id: &SectionId,
+) -> Option<(SectionId, PhotoId)> {
     ui_state.ingest(ui.ctx());
-    ui.heading("Vorschau");
-    ui.horizontal(|ui| {
-        ui.label("Zoom");
-        ui.add(egui::Slider::new(&mut ui_state.zoom, 0.4..=2.0).text("×"));
-        ui.label(format!(
-            "{} Einzelblätter",
-            state.layout.as_ref().map_or(0, |p| p.pages.len())
-        ));
-    });
-    ui.label("Paarung nach SPEC-08: Seite 1 einzeln rechts, dann (2,3), (4,5), …");
-    ui.separator();
 
-    let Some(plan) = &state.layout else {
-        ui.label("Layout wird berechnet …");
-        return;
+    let settings = &state.book.settings;
+    let base = 190.0_f32 * ui_state.zoom;
+    let aspect = (settings.page_width_mm / settings.page_height_mm).max(0.2);
+    let page_size = Vec2::new(base * as_f32(aspect), base);
+    let cell_size = page_size + Vec2::new(0.0, 18.0);
+
+    let plan_pages: Vec<&PageLayout> = state
+        .layout
+        .as_ref()
+        .map(|plan| {
+            plan.pages
+                .iter()
+                .filter(|page| &page.section_id == section_id)
+                .collect()
+        })
+        .unwrap_or_default();
+    let fallback = state
+        .book
+        .section(section_id)
+        .map_or(1, |section| usize::from(section.pages).max(1));
+    let count = if plan_pages.is_empty() {
+        fallback
+    } else {
+        plan_pages.len()
     };
 
-    egui::ScrollArea::both().show(ui, |ui| {
-        let base = 300.0_f32 * ui_state.zoom;
-        let aspect =
-            (state.book.settings.page_width_mm / state.book.settings.page_height_mm).max(0.2);
-        let page_w = base * as_f32(aspect);
-        let gap = 16.0;
-        let spread_w = page_w * 2.0 + gap;
-        let spread_h = base + 34.0;
-
-        for (left_index, right_index) in spread_indices(plan.pages.len()) {
-            let (rect, _) =
-                ui.allocate_exact_size(Vec2::new(spread_w, spread_h), egui::Sense::hover());
-            let painter = ui.painter();
-            let origin = rect.min;
-            let left = EguiRect::from_min_size(origin, Vec2::new(page_w, base));
-            let right = EguiRect::from_min_size(
-                origin + Vec2::new(page_w + gap, 0.0),
-                Vec2::new(page_w, base),
+    let mut clicked = None;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = Vec2::splat(12.0);
+        for index in 0..count {
+            let page_index = u16::try_from(index + 1).unwrap_or(u16::MAX);
+            let page = plan_pages.get(index).copied();
+            let (cell, _) = ui.allocate_exact_size(cell_size, egui::Sense::hover());
+            let slot = EguiRect::from_min_size(cell.min, page_size);
+            draw_page(ui.painter(), settings, page, slot, &ui_state.textures);
+            ui.painter().text(
+                slot.min + Vec2::new(0.0, page_size.y + 2.0),
+                egui::Align2::LEFT_TOP,
+                format!("Seite {}", index + 1),
+                egui::FontId::proportional(11.0),
+                Color32::from_gray(160),
             );
-
-            for (slot, index) in [(left, left_index), (right, right_index)] {
-                // `page_index` ist sektionslokal; die Spread-Paarung ist global.
-                // Die Beschriftung folgt deshalb dem globalen Blattindex, damit
-                // z. B. Spread (2,3) auch „Seite 2 | Seite 3" zeigt.
-                let placed =
-                    index.and_then(|index| plan.pages.get(index).map(|page| (index + 1, page)));
-                if let Some((page_number, page)) = placed {
-                    draw_page(painter, &state.book, page, slot, &ui_state.textures);
-                    let text = format!(
-                        "{} · Seite {}",
-                        section_name(&state.book, page),
-                        page_number
+            if let Some(page) = page {
+                for (area_index, area) in page.areas.iter().enumerate() {
+                    let rect = area_rect(settings, area.rect_mm, slot);
+                    let response = ui.interact(
+                        rect,
+                        egui::Id::new(("area", section_id.as_str(), page_index, area_index)),
+                        egui::Sense::click(),
                     );
-                    painter.text(
-                        slot.min + Vec2::new(0.0, base + 4.0),
-                        egui::Align2::LEFT_TOP,
-                        text,
-                        egui::FontId::proportional(13.0),
-                        Color32::from_gray(180),
-                    );
-                    draw_warnings(painter, &state.book, page, slot);
-                } else {
-                    draw_empty_inner_page(painter, slot);
+                    if response.hovered() {
+                        ui.painter().rect_stroke(
+                            rect,
+                            0.0,
+                            Stroke::new(2.0, Color32::from_rgb(80, 180, 255)),
+                            egui::StrokeKind::Middle,
+                        );
+                    }
+                    if response.clicked() {
+                        clicked = Some((section_id.clone(), area.photo_id.clone()));
+                    }
                 }
             }
-            let fold_x = left.max.x + gap / 2.0;
-            painter.line_segment(
-                [
-                    Pos2::new(fold_x, origin.y),
-                    Pos2::new(fold_x, origin.y + base),
-                ],
-                Stroke::new(1.0_f32, Color32::from_gray(70)),
-            );
         }
     });
+    clicked
 }
 
-fn section_name(book: &Book, page: &PageLayout) -> String {
-    book.sections
-        .iter()
-        .find(|section| section.id == page.section_id)
-        .map_or_else(|| "–".to_owned(), |section| section.name.clone())
-}
-
+/// Zeichnet ein weißes Blatt mit den (nicht gestreckten) Bildrahmen.
 fn draw_page(
     painter: &egui::Painter,
-    book: &Book,
-    page: &PageLayout,
+    settings: &Settings,
+    page: Option<&PageLayout>,
     slot: EguiRect,
     textures: &HashMap<PhotoId, egui::TextureHandle>,
 ) {
@@ -210,19 +209,21 @@ fn draw_page(
     painter.rect_stroke(
         slot,
         0.0,
-        Stroke::new(1.0_f32, Color32::from_gray(90)),
+        Stroke::new(1.0, Color32::from_gray(120)),
         egui::StrokeKind::Middle,
     );
-    if page.empty {
+
+    let Some(page) = page else {
+        empty_hint(painter, slot);
+        return;
+    };
+    if page.areas.is_empty() {
+        empty_hint(painter, slot);
         return;
     }
-    let sx = f64::from(slot.width()) / book.settings.page_width_mm.max(1.0);
-    let sy = f64::from(slot.height()) / book.settings.page_height_mm.max(1.0);
+
     for area in &page.areas {
-        let rect = EguiRect::from_min_size(
-            slot.min + Vec2::new(as_f32(area.rect_mm.x * sx), as_f32(area.rect_mm.y * sy)),
-            Vec2::new(as_f32(area.rect_mm.w * sx), as_f32(area.rect_mm.h * sy)),
-        );
+        let rect = area_rect(settings, area.rect_mm, slot);
         if let Some(texture) = textures.get(&area.photo_id) {
             // Kein Strecken: derselbe zentrierte `<cutout>`-Viewport wie im
             // Export (SPEC-11), abgeleitet aus Rahmen + Textur-Seitenverhältnis.
@@ -233,66 +234,29 @@ fn draw_page(
             );
             painter.image(texture.id(), rect, uv_rect, Color32::WHITE);
         } else {
-            painter.rect_filled(rect, 0.0, Color32::from_gray(200));
+            painter.rect_filled(rect, 0.0, Color32::from_gray(205));
         }
     }
 }
 
-/// Leere Innenseite des Umschlags bzw. letzte leere Innenseite (SPEC-06/08):
-/// weißes Blatt mit dezentem Rand, kein dunkler Fehlerplatzhalter.
-fn draw_empty_inner_page(painter: &egui::Painter, slot: EguiRect) {
-    painter.rect_filled(slot, 0.0, Color32::from_gray(248));
-    painter.rect_stroke(
-        slot,
-        0.0,
-        Stroke::new(1.0_f32, Color32::from_gray(200)),
-        egui::StrokeKind::Middle,
-    );
+fn empty_hint(painter: &egui::Painter, slot: EguiRect) {
     painter.text(
         slot.center(),
         egui::Align2::CENTER_CENTER,
-        "leere Innenseite",
-        egui::FontId::proportional(12.0),
-        Color32::from_gray(170),
+        "leere Seite",
+        egui::FontId::proportional(11.0),
+        Color32::from_gray(180),
     );
 }
 
-fn draw_warnings(painter: &egui::Painter, book: &Book, page: &PageLayout, slot: EguiRect) {
-    let mut warnings = Vec::new();
-    if page.areas.len() > 6 {
-        warnings.push(format!("{} Bilder auf 1 Seite", page.areas.len()));
-    }
-    for area in &page.areas {
-        let photo = book
-            .sections
-            .iter()
-            .flat_map(|section| &section.photos)
-            .find(|photo| photo.id == area.photo_id);
-        if let Some(photo) = photo {
-            let printed_mm = area.rect_mm.w;
-            if printed_mm > 1.0 {
-                #[allow(clippy::cast_precision_loss)]
-                let dpi = f64::from(photo.px.0) / (printed_mm / 25.4);
-                if dpi < 150.0 {
-                    warnings.push(format!("< 150 dpi bei {}", photo.weight.label()));
-                }
-            }
-        }
-    }
-    if let Some(text) = warnings.first() {
-        painter.rect_filled(
-            EguiRect::from_min_size(slot.min + Vec2::new(4.0, 4.0), Vec2::new(120.0, 18.0)),
-            2.0,
-            Color32::from_rgba_unmultiplied(180, 120, 20, 210),
-        );
-        painter.text(
-            slot.min + Vec2::new(8.0, 6.0),
-            egui::Align2::LEFT_TOP,
-            text.clone(),
-            egui::FontId::proportional(11.0),
-            Color32::WHITE,
-        );
-    }
+/// Rahmenrechteck (mm) → Bildschirmrechteck (px) innerhalb eines Blatts.
+fn area_rect(settings: &Settings, rect_mm: Rect, slot: EguiRect) -> EguiRect {
+    let sx = f64::from(slot.width()) / settings.page_width_mm.max(1.0);
+    let sy = f64::from(slot.height()) / settings.page_height_mm.max(1.0);
+    EguiRect::from_min_size(
+        slot.min + Vec2::new(as_f32(rect_mm.x * sx), as_f32(rect_mm.y * sy)),
+        Vec2::new(as_f32(rect_mm.w * sx), as_f32(rect_mm.h * sy)),
+    )
 }
 
 /// Kontrollierte mm (`f64`) → px (`f32`)-Umrechnung nur für die Darstellung.

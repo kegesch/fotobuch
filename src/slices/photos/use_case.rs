@@ -1,7 +1,16 @@
-//! Logik des `photos`-Slices: Import, Dedupe, EXIF, Reorder, Thumbnail-Events.
+//! Logik des `photos`-Slices: Bilder-Ablage (Ordner-Scan), Import, Dedupe,
+//! EXIF, Reorder, Thumbnail-Events.
+//!
+//! Die **Ablage** (`UiState.library`) ist die Menge aller Bilder aus dem zuletzt
+//! geöffneten Ordner plus alle im Buch bereits verwendeten Pfade. Sie ist reiner
+//! Slice-UI-Zustand (kein Kernel-Typ, keine Änderung am `Book`-Persistenzformat):
+//! `sync_used` wird jeden Frame aufgerufen und ergänzt bereits verwendete Pfade,
+//! `open_folder` ersetzt die Ablage durch einen Ordner-Scan.
 
 use std::{
     collections::VecDeque,
+    fs,
+    path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
 };
 
@@ -11,11 +20,11 @@ use crate::kernel::{
     state::AppState,
 };
 
-use super::ui::UiState;
+use super::ui::{LibraryEntry, UiState};
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 
-/// Erzeugt eine eindeutige Foto-ID.
+/// Erzeugt eine eindeutige Foto-ID (für Sektions-Fotos und Ablagen-Einträge).
 #[must_use]
 pub fn next_id() -> PhotoId {
     PhotoId::new(format!("p{}", NEXT_ID.fetch_add(1, Ordering::Relaxed)))
@@ -102,6 +111,66 @@ pub fn handle(
     }
 }
 
+/// Ergänzt die Ablage um alle Pfade, die im Buch bereits einer Sektion
+/// zugeordnet sind. Idempotent (Pfad-Dedupe), wird jeden Frame aufgerufen.
+pub fn sync_used(ui: &mut UiState, state: &AppState) {
+    let used: Vec<PathBuf> = state
+        .book
+        .sections
+        .iter()
+        .flat_map(|section| section.photos.iter().map(|photo| photo.path.clone()))
+        .collect();
+    add_paths(ui, &used);
+}
+
+/// Öffnet einen Ordner: die Ablage wird durch alle Bilddateien dieses Ordners
+/// ersetzt; bereits im Buch verwendete Bilder bleiben zusätzlich sichtbar.
+pub fn open_folder(ui: &mut UiState, state: &AppState, folder: &Path) -> Result<usize, String> {
+    let entries = fs::read_dir(folder).map_err(|error| error.to_string())?;
+    let mut found: Vec<PathBuf> = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|error| error.to_string())?;
+        let path = entry.path();
+        if path.is_file() && is_image(&path) {
+            found.push(path);
+        }
+    }
+    found.sort();
+    let count = found.len();
+    ui.library.clear();
+    // Neue Einträge erhalten neue IDs; alte Texturen werden nicht mehr
+    // referenziert und würden sich bei jedem Ordner-Wechsel ansammeln.
+    ui.textures.clear();
+    add_paths(ui, &found);
+    sync_used(ui, state);
+    Ok(count)
+}
+
+/// Fügt Pfade mit einer stabilen Thumbnail-ID in die Ablage ein, ohne Duplikate.
+fn add_paths(ui: &mut UiState, paths: &[PathBuf]) {
+    for path in paths {
+        if ui.library.iter().any(|entry| entry.path == *path) {
+            continue;
+        }
+        ui.library.push(LibraryEntry {
+            id: next_id(),
+            path: path.clone(),
+        });
+    }
+}
+
+/// Unterstützte Bild-Endungen (groß-/kleingeschrieben).
+fn is_image(path: &Path) -> bool {
+    const EXTENSIONS: [&str; 8] = ["jpg", "jpeg", "png", "gif", "webp", "bmp", "tif", "tiff"];
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| {
+            EXTENSIONS
+                .iter()
+                .any(|candidate| ext.eq_ignore_ascii_case(candidate))
+        })
+}
+
 /// Liest die nativen Bildmaße, ohne das Bild vollständig zu dekodieren.
 fn image_dimensions(path: &std::path::Path) -> Result<(u32, u32), String> {
     let reader = image::ImageReader::open(path).map_err(|error| error.to_string())?;
@@ -111,12 +180,22 @@ fn image_dimensions(path: &std::path::Path) -> Result<(u32, u32), String> {
     reader.into_dimensions().map_err(|error| error.to_string())
 }
 
-/// Meldet alle noch nicht angefragten Fotos dem Loader.
+/// Meldet alle noch nicht angefragten Fotos (Sektionen + Ablage) dem Loader.
+/// Sektions-Fotos landen so u. a. im Texture-Cache der Buchvorschau, Ablagen-
+/// Einträge im Raster der linken Seite.
 pub fn request_thumbnails(state: &AppState, ui: &mut UiState) {
     for section in &state.book.sections {
         for photo in &section.photos {
             ui.loader.request(photo.id.clone(), photo.path.clone());
         }
+    }
+    let library: Vec<(PhotoId, PathBuf)> = ui
+        .library
+        .iter()
+        .map(|entry| (entry.id.clone(), entry.path.clone()))
+        .collect();
+    for (id, path) in library {
+        ui.loader.request(id, path);
     }
 }
 

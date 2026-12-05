@@ -51,6 +51,7 @@ fn sync_used_adds_used_paths_only_once() {
             px: (10, 10),
             exif_rot: 0,
             weight: crate::kernel::model::Weight::Medium,
+            span: false,
         });
     let mut ui = UiState::default();
     use_case::sync_used(&mut ui, &state);
@@ -99,6 +100,7 @@ fn reorder_photos() {
             px: (10, 10),
             exif_rot: 0,
             weight: crate::kernel::model::Weight::Medium,
+            span: false,
         },
         crate::kernel::model::Photo {
             id: crate::kernel::model::PhotoId::from_literal("b"),
@@ -106,6 +108,7 @@ fn reorder_photos() {
             px: (10, 10),
             exif_rot: 0,
             weight: crate::kernel::model::Weight::Medium,
+            span: false,
         },
     ];
     let mut events = VecDeque::new();

@@ -3,7 +3,21 @@
 # Siehe AGENTS.md §8 und PLAN.md §0.2.
 
 [advisories]
-ignore = []
+# Bewusst ignorierte Advisories (Stand 2026-12-03; cargo-deny 0.21.0 mit
+# aktuellem RustSec-Index). ALLE sind `unmaintained` — keine Schwachstelle —,
+# rein transitiv ueber eframe/egui/rfd/image und laut Advisory ohne sicheres
+# Upgrade ("No safe upgrade is available!"). Ein Major-Upgrade von egui/rfd/
+# zbus waere ein eigener Task an der Produkt-/GUI-Schicht; bis dahin werden die
+# IDs einzeln mit Begruendung gefuehrt, NICHT pauschal erlaubt. Bei jedem
+# Dependency-Update: Liste pruefen und nicht mehr noetige Eintraege entfernen.
+# L0-Report 2026-12-03: ohne diese Liste `advisories FAILED` (deny=1).
+ignore = [
+    "RUSTSEC-2024-0436", # paste 1.0.15 -> rav1e/ravif/image 0.25; Repo archiviert
+    "RUSTSEC-2026-0192", # ttf-parser 0.25.1 -> ab_glyph/epaint (egui 0.31)
+    "RUSTSEC-2026-0370", # zvariant 5.15.1 -> zbus 5 / rfd 0.15 (ab zbus 6 integriert)
+    "RUSTSEC-2026-0371", # zbus_names 4.3.5 -> zbus 5 / rfd 0.15
+    "RUSTSEC-2026-0372", # zvariant_derive 5.15.1 -> zbus 5 / rfd 0.15
+]
 
 [licenses]
 confidence-threshold = 0.93

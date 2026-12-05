@@ -38,6 +38,7 @@ fn fixture_book(dir: &Path) -> Book {
                     3 => Weight::Small,
                     _ => Weight::Tiny,
                 },
+                span: false,
             }
         })
         .collect();

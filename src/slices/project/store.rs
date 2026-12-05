@@ -56,6 +56,7 @@ mod tests {
                 px: (4000, 3000),
                 exif_rot: 0,
                 weight: Weight::Large,
+                span: false,
             }],
         });
         book
@@ -70,6 +71,36 @@ mod tests {
         save(&book, &path).expect("Speichern funktioniert");
         let loaded = load(&path).expect("Laden funktioniert");
         assert_eq!(loaded, book);
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn roundtrip_preserves_span_flag() {
+        let dir = std::env::temp_dir().join(format!("fotobuch-span-{}", std::process::id()));
+        fs::create_dir_all(&dir).expect("Temp-Verzeichnis anlegbar");
+        let path = dir.join("span.foto.json");
+        let mut book = sample_book();
+        book.sections[0].photos[0].span = true;
+        save(&book, &path).expect("Speichern funktioniert");
+        let loaded = load(&path).expect("Laden funktioniert");
+        assert!(loaded.sections[0].photos[0].span);
+        assert_eq!(loaded, book);
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn old_project_without_span_field_still_loads() {
+        let dir = std::env::temp_dir().join(format!("fotobuch-old-{}", std::process::id()));
+        fs::create_dir_all(&dir).expect("Temp-Verzeichnis anlegbar");
+        let path = dir.join("alt.foto.json");
+        // Alte Datei ohne `span`-Feld ⇒ `#[serde(default)]` greift.
+        fs::write(
+            &path,
+            r#"{"version":1,"template":null,"settings":{"gap_mm":4.0,"margin_mm":10.0,"gutter_mm":12.0,"min_slot_mm":20.0,"page_width_mm":210.0,"page_height_mm":210.0,"ratios":[5.0,3.0,1.0,0.5]},"sections":[]}"#,
+        )
+        .expect("Fixtures schreibbar");
+        let loaded = load(&path).expect("Alte Datei ladbar");
+        assert!(loaded.sections.is_empty());
         fs::remove_dir_all(&dir).ok();
     }
 

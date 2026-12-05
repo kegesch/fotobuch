@@ -99,10 +99,55 @@ pub struct PlacedPhoto {
     pub rect_mm: Rect,
 }
 
+/// Paart die Einzelblätter eines `LayoutPlan` zu **Doppelseiten** (SPEC-08).
+///
+/// Rückgabe: 0-basierte Indizes in `LayoutPlan.pages` pro Spread,
+/// `(links, rechts)`. `None` = leere Innenseite des Umschlags bzw. leere
+/// letzte Innenseite. **Seite 1 (Index 0) ist eine einzelne rechte Seite**,
+/// danach folgen `(2,3), (4,5), …`; eine verbleibende letzte gerade Seite
+/// steht allein links. Die Paarung ist **global** (über alle Sektionen
+/// hinweg), damit ein Spread auch eine Sektionsgrenze überschreiten kann.
+/// Einzige Quelle der Wahrheit für `layout`, `preview` und `export_cewe`.
+#[must_use]
+pub fn spread_indices(page_count: usize) -> Vec<(Option<usize>, Option<usize>)> {
+    let mut spreads = Vec::new();
+    if page_count == 0 {
+        return spreads;
+    }
+    spreads.push((None, Some(0)));
+    let mut index = 1;
+    while index < page_count {
+        let right = (index + 1 < page_count).then_some(index + 1);
+        spreads.push((Some(index), right));
+        index += 2;
+    }
+    spreads
+}
+
+/// Ein als „über die Seitenmitte spannend" markiertes Foto als Streifen.
+///
+/// `rect_mm` liegt im **Spread-Koordinatensystem** (x: `0 … 2·page_width_mm`,
+/// Falz bei `page_width_mm`; y: `0 … page_height_mm`) und überschreitet die
+/// Falz (`x < W < right()`).
+///
+/// Gehört zum `LayoutPlan`-Vertrag: `preview` zeichnet den Streifen über beide
+/// Blätter, `export_cewe` legt ihn auf den Carrier des Spreads (alle Areas
+/// einer Doppelseite liegen auf dem geraden `pagenr`, SPEC-08) — ohne ein
+/// zweites Layout-Modell (AGENTS.md §3.5).
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub struct SpanPlacement {
+    pub photo_id: PhotoId,
+    pub section_id: SectionId,
+    pub spread_index: usize,
+    pub rect_mm: Rect,
+}
+
 /// Ein Einzelblatt.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct PageLayout {
     pub section_id: SectionId,
+    /// **Globale, 1-basierte** Seitenzahl über alle Sektionen (SPEC-08).
+    /// Bestimmt die Gutter-Seite (`usable_rect`) und die Spread-Paarung.
     pub page_index: u16,
     pub areas: Vec<PlacedPhoto>,
     /// Vom Padding erzeugte Leerseite (enthält keine Areas).
@@ -126,6 +171,10 @@ impl PageLayout {
 #[derive(Clone, Debug, Default, Deserialize, PartialEq, Serialize)]
 pub struct LayoutPlan {
     pub pages: Vec<PageLayout>,
+    /// Streifen über die Falz (M4). Leer, solange kein Foto `span=true` hat;
+    /// `skip_serializing_if` hält den Golden-Snapshot bytegleich.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub spans: Vec<SpanPlacement>,
 }
 
 impl LayoutPlan {
@@ -175,5 +224,25 @@ mod tests {
         assert!((uv.w - 0.5).abs() < 1e-9);
         assert!((uv.x - 0.25).abs() < 1e-9);
         assert!(((uv.w / uv.h) - 0.5).abs() < 1e-9);
+    }
+
+    #[test]
+    fn spreads_start_with_a_single_right_page() {
+        // SPEC-08: Seite 1 allein rechts, dann (2,3), (4,5), … .
+        assert_eq!(spread_indices(0), Vec::new());
+        assert_eq!(spread_indices(1), vec![(None, Some(0))]);
+        assert_eq!(
+            spread_indices(5),
+            vec![(None, Some(0)), (Some(1), Some(2)), (Some(3), Some(4))]
+        );
+        assert_eq!(
+            spread_indices(6),
+            vec![
+                (None, Some(0)),
+                (Some(1), Some(2)),
+                (Some(3), Some(4)),
+                (Some(5), None),
+            ]
+        );
     }
 }

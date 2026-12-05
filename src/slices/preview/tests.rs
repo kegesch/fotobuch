@@ -1,9 +1,11 @@
 use crate::{
     kernel::{
         events::{Event, ThumbData},
-        model::PhotoId,
+        model::{Book, PhotoId, Section, SectionId},
     },
-    slices::preview::ui::{handle, page_count, spread_indices, UiState},
+    slices::preview::ui::{
+        handle, page_count, page_section_indices, spread_count, spread_indices, UiState,
+    },
 };
 
 #[test]
@@ -62,6 +64,28 @@ fn spread_pairing_follows_spec_08() {
             "Paarung bei {count} Einzelblättern"
         );
     }
+}
+
+#[test]
+fn spread_pairing_is_global_across_sections() {
+    let mut book = Book::new();
+    book.sections
+        .push(Section::new(SectionId::from_literal("a"), "A".to_owned()));
+    book.sections
+        .push(Section::new(SectionId::from_literal("b"), "B".to_owned()));
+    book.sections[0].pages = 2;
+    book.sections[1].pages = 3;
+
+    let page_sections = page_section_indices(&book);
+    assert_eq!(page_sections, vec![0, 0, 1, 1, 1]);
+    let spreads = spread_indices(page_sections.len());
+    // Spread 1 verbindet A's letzte Seite (global 1) mit B's erster (global 2).
+    assert_eq!(spreads[1], (Some(1), Some(2)));
+    assert_ne!(
+        page_sections[1], page_sections[2],
+        "Doppelseite überschreitet die Sektionsgrenze"
+    );
+    assert_eq!(spread_count(page_sections.len()), 3);
 }
 
 #[test]

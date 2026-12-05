@@ -6,7 +6,7 @@
 use std::{collections::HashMap, path::Path};
 
 use crate::kernel::{
-    layout::{cover_crop_uv, LayoutPlan},
+    layout::{cover_crop_uv, spread_indices, LayoutPlan},
     model::{Book, Photo},
 };
 
@@ -139,6 +139,81 @@ pub fn map(book: &Book, plan: &LayoutPlan, template: &Template) -> Result<Mapped
             *z += 1;
             images.push((name, bytes));
         }
+    }
+
+    // M4: Streifen über die Falz. Alle Areas einer Doppelseite liegen auf dem
+    // geraden Carrier (SPEC-08); der Streifen nutzt Spread-Koordinaten
+    // (0 … 2W, Falz bei W) ohne x-Offset und geht damit über die Falz.
+    // Dieselbe nicht-destruktive `<cutout>`-Logik (SPEC-11/19) wie oben;
+    // die BLOB-Zeile behält das vollständige Bild.
+    let spreads = spread_indices(plan.pages.len());
+    for span in &plan.spans {
+        let Some((spread_left, _spread_right)) = spreads.get(span.spread_index).copied() else {
+            continue;
+        };
+        // Seite 1 ist eine einzelne rechte Seite ohne linke Hälfte → kein Streifen.
+        let Some(left_page) = spread_left else {
+            continue;
+        };
+        let carrier = u16::try_from(left_page + 1).unwrap_or(u16::MAX);
+        let Some(target) = pages.get_mut(usize::from(carrier) - 1) else {
+            return Err(format!("Streifen-Carrier {carrier} außerhalb des Katalogs"));
+        };
+
+        let photo = find_photo(book, &span.photo_id)?;
+        let (name, bytes) = image_blob(photo)?;
+        let z = next_z.entry(carrier).or_insert(0);
+        let (px_w, px_h) = display_pixels(photo);
+        let rect = span.rect_mm;
+        let area_left = rect.x * 10.0;
+        let top = rect.y * 10.0;
+        let width = rect.w * 10.0;
+        let height = rect.h * 10.0;
+        if !area_left.is_finite()
+            || !top.is_finite()
+            || width <= 0.0
+            || height <= 0.0
+            || area_left < 0.0
+            || top < 0.0
+            || area_left + width > spread_width_units + 1e-6
+        {
+            return Err(format!(
+                "Ungültige Streifen-Koordinaten für {}: {area_left}/{top} {width}×{height}",
+                span.photo_id
+            ));
+        }
+        let uv = cover_crop_uv(rect, photo.aspect_ratio());
+        let cutout_left = crop_pixels(uv.x, px_w);
+        let cutout_top = crop_pixels(uv.y, px_h);
+        let cutout_width = crop_pixels(uv.w, px_w)
+            .min(px_w.saturating_sub(cutout_left))
+            .max(1);
+        let cutout_height = crop_pixels(uv.h, px_h)
+            .min(px_h.saturating_sub(cutout_top))
+            .max(1);
+        let scale = width / f64::from(cutout_width);
+        if !scale.is_finite() || scale <= 0.0 {
+            return Err(format!(
+                "Ungültiger Streifen-cutout.scale für {}",
+                span.photo_id
+            ));
+        }
+
+        target.areas.push(MappedArea {
+            name: name.clone(),
+            left: area_left,
+            top,
+            width,
+            height,
+            zposition: *z,
+            cutout_left,
+            cutout_top,
+            cutout_width,
+            cutout_height,
+            scale,
+        });
+        *z += 1;
+        images.push((name, bytes));
     }
 
     Ok(MappedBook {

@@ -10,7 +10,7 @@ use crate::{
         model::{Book, Photo, PhotoId, Section, SectionId, Settings, Weight},
     },
     slices::{
-        export_cewe::{fixture, page_mapper, template},
+        export_cewe::{fixture, page_mapper, template, use_case, verify},
         layout::solver,
     },
 };
@@ -37,6 +37,7 @@ fn book_with_pages(dir: &Path, pages: u16) -> Book {
                 px: (64, 64),
                 exif_rot: 0,
                 weight: Weight::Medium,
+                span: false,
             }
         })
         .collect();
@@ -102,6 +103,47 @@ fn cutout_is_a_non_destructive_viewport() {
             "scale bildet den Ausschnitt verzerrungsfrei auf die Rahmenbreite ab"
         );
     }
+    fs::remove_dir_all(&dir).ok();
+}
+
+/// M4: Ein markiertes Foto wird als Area über der Falz auf den Carrier des
+/// Spreads gelegt (SPEC-08) — und alle L2-Prüfungen bleiben trotzdem grün.
+#[test]
+fn spanning_photo_is_exported_across_the_fold() {
+    let dir = temp_dir("span");
+    let template_path = dir.join("template.mcfx");
+    fixture::create_template(&template_path, 6).expect("Template erzeugt");
+    let template = template::Template::load(&template_path).expect("Template lesbar");
+
+    let mut book = book_with_pages(&dir, 4);
+    book.sections[0].photos[1].span = true;
+    let plan = solver::solve(&book);
+    assert_eq!(plan.spans.len(), 1, "ein Streifen im LayoutPlan");
+
+    let mapped = page_mapper::map(&book, &plan, &template).expect("Mapping funktioniert");
+    let half = mapped.spread_width_units / 2.0;
+    let crossing: Vec<_> = mapped
+        .pages
+        .iter()
+        .flat_map(|page| &page.areas)
+        .filter(|area| area.left < half - 1e-6 && area.left + area.width > half + 1e-6)
+        .collect();
+    assert_eq!(
+        crossing.len(),
+        1,
+        "genau ein Streifen geht über die Falz (normale Areas bleiben auf ihrer Hälfte)"
+    );
+    assert!(crossing[0].cutout_width > 0 && crossing[0].scale > 0.0);
+
+    let output = dir.join("span.mcfx");
+    use_case::export(&book, &plan, &template_path, &output).expect("Export funktioniert");
+    let report = verify::verify(&output, Some(&template_path)).expect("Verifikation ausführbar");
+    assert!(
+        report.is_ok(),
+        "L2-Prüfungen mit Streifen grün: {:?}",
+        report.issues()
+    );
+
     fs::remove_dir_all(&dir).ok();
 }
 

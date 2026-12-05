@@ -23,6 +23,7 @@ fn photo(id: &str, w: u32, h: u32, weight: Weight, rot: u16) -> Photo {
         px: (w, h),
         exif_rot: rot,
         weight,
+        span: false,
     }
 }
 
@@ -90,4 +91,66 @@ fn layout_plan_is_byte_identical_to_golden() {
     }
     let expected = fs::read_to_string(&path).expect("Golden-Snapshot lesbar");
     assert_eq!(json, expected, "Golden-Snapshot geändert — bewusst prüfen");
+}
+
+/// Regression für den Nutzerbefund vom 2026-12-03: früher bekam `g3`
+/// (**Klein**) mit 178×178 mm die größte Fläche des Buchs, während `g6`
+/// (**Groß**) kleiner blieb — weil die Breite dem Seitenverhältnis und die
+/// Pagination der Fotoanzahl folgte. Jetzt gilt: Gewicht vor Reihenfolge.
+#[test]
+fn weight_dominates_size_across_the_whole_book() {
+    let book = fixture();
+    let plan = solver::solve(&book);
+    let areas: Vec<(&str, Weight, f64)> = plan
+        .pages
+        .iter()
+        .flat_map(|page| page.areas.iter())
+        .map(|area| {
+            let photo = book.sections[0]
+                .photos
+                .iter()
+                .find(|photo| photo.id == area.photo_id)
+                .expect("Foto im Golden-Fixture");
+            (photo.id.as_str(), photo.weight, area.rect_mm.area())
+        })
+        .collect();
+    let largest = |weight: Weight| {
+        areas
+            .iter()
+            .filter(|(_, w, _)| *w == weight)
+            .map(|(_, _, area)| *area)
+            .fold(0.0, f64::max)
+    };
+    let smallest = |weight: Weight| {
+        areas
+            .iter()
+            .filter(|(_, w, _)| *w == weight)
+            .map(|(_, _, area)| *area)
+            .fold(f64::INFINITY, f64::min)
+    };
+    eprintln!(
+        "Größte Flächen: Groß {:.0}, Mittel {:.0}, Klein {:.0}, Sehr klein {:.0} mm²",
+        largest(Weight::Large),
+        largest(Weight::Medium),
+        largest(Weight::Small),
+        largest(Weight::Tiny)
+    );
+    let min_large = smallest(Weight::Large);
+    let min_medium = smallest(Weight::Medium);
+    let min_small = smallest(Weight::Small);
+    let max_medium = largest(Weight::Medium);
+    let max_small = largest(Weight::Small);
+    let max_tiny = largest(Weight::Tiny);
+    assert!(
+        min_large > max_medium,
+        "jedes Groß > jedes Mittel: {areas:?}"
+    );
+    assert!(
+        min_medium > max_small,
+        "jedes Mittel > jedes Klein: {areas:?}"
+    );
+    assert!(
+        min_small > max_tiny,
+        "jedes Klein > jedes Sehr klein: {areas:?}"
+    );
 }

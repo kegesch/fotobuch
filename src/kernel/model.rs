@@ -134,6 +134,21 @@ pub struct Photo {
     pub px: (u32, u32),
     pub exif_rot: u16,
     pub weight: Weight,
+    /// Optional: das Bild als **Streifen über die Falz** einer Doppelseite
+    /// platzieren (M4). Das Frame geht über die Seitenmitte, die BLOB-Zeile
+    /// behält aber weiterhin das vollständige Bild (kein destruktives
+    /// Cropping, AGENTS.md §2). `LayoutPlan.spans` trägt die Geometrie.
+    /// Per `#[serde(default)]` bleiben alte `*.foto.json` ladbar.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub span: bool,
+}
+
+/// Helfer für `serde(skip_serializing_if)` — `false` wird nicht geschrieben,
+/// damit Projektdateien ohne das Feld bytegleich bleiben. Die Referenz ist
+/// von serde vorgegeben (`fn(&T) -> bool`).
+#[allow(clippy::trivially_copy_pass_by_ref)]
+const fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 impl Photo {
@@ -273,6 +288,7 @@ mod tests {
             px: (400, 200),
             exif_rot: 90,
             weight: Weight::Medium,
+            span: false,
         };
         assert!((photo.aspect_ratio() - 0.5).abs() < f64::EPSILON);
     }

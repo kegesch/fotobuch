@@ -65,6 +65,10 @@ pub enum Event {
     /// Gewicht aller Fotos einer Sektion setzen.
     WeightBulkSet(SectionId, Weight),
 
+    // spans
+    /// Optionales „über die Seitenmitte spannen" eines Fotos setzen (M4).
+    SpanSet(SectionId, PhotoId, bool),
+
     // settings
     /// Einstellungen ersetzen.
     SettingsChanged(Settings),

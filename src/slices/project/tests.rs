@@ -28,6 +28,7 @@ fn save_event_marks_project_clean_and_emits_feedback() {
             px: (1000, 500),
             exif_rot: 0,
             weight: Weight::Medium,
+            span: false,
         }],
     });
     state.dirty = true;

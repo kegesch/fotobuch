@@ -1,15 +1,14 @@
-//! Buchvorschau je Sektion in der Hauptfläche.
-//!
-//! `section_pages` rendert die Einzelblätter einer Sektion als kompakte,
-//! seitenverhältnistreue weiße Blätter. Jedes platzierte Foto ist anklickbar
-//! (`ui.interact`), damit die Composition Root die Bildoptionen öffnen kann.
-//! Wie im Export wird der sichtbare Ausschnitt über `cover_crop_uv`
-//! (SPEC-11/19) abgeleitet — **kein Strecken**, die Bilddaten bleiben
-//! vollständig. Bewusst kein Buch-Rendering: keine Schriften im Layout, kein
-//! Beschnitt, kein CMYK (PLAN.md Kapitel 4).
+//! Buchvorschau als **einheitliche Folge von Doppelseiten** (M4).
 //!
 //! `LayoutPlan` bleibt der einzige Vertrag (AGENTS.md §3.5): Vorschau und
-//! `export_cewe` lesen dieselben `rect_mm`.
+//! `export_cewe` lesen dieselben `rect_mm` bzw. `LayoutPlan.spans`. Die
+//! Paarung (`spread_indices`, SPEC-08) liegt im Kernel und ist **global** —
+//! ein Spread überschreitet also Sektionsgrenzen; Seite 1 steht allein
+//! rechts. Wie im Export wird der sichtbare Ausschnitt über `cover_crop_uv`
+//! abgeleitet — **kein Strecken**, Bilddaten bleiben vollständig.
+//!
+//! Bewusst kein Buch-Rendering: keine Schriften im Layout, kein Beschnitt,
+//! kein CMYK (PLAN.md Kapitel 4).
 
 use std::collections::HashMap;
 
@@ -17,10 +16,14 @@ use eframe::egui::{self, Color32, Pos2, Rect as EguiRect, Stroke, Ui, Vec2};
 
 use crate::kernel::{
     events::{Event, ThumbData},
-    layout::{cover_crop_uv, LayoutPlan, PageLayout, Rect},
-    model::{PhotoId, SectionId, Settings},
+    layout::{cover_crop_uv, LayoutPlan, PageLayout, Rect, SpanPlacement},
+    model::{Book, PhotoId, SectionId, Settings},
     state::AppState,
 };
+
+/// Gemeinsame Spread-Paarung (SPEC-08) — einzige Quelle der Wahrheit, hier
+/// re-exportiert, damit die Composition Root sie ohne Slice-Import nutzt.
+pub use crate::kernel::layout::spread_indices;
 
 /// UI-Zustand des `preview`-Slices (eigener Texture-Cache, kein Slice-Import).
 pub struct UiState {
@@ -91,41 +94,46 @@ pub fn zoom_slider(ui: &mut Ui, ui_state: &mut UiState) {
     ui.add(egui::Slider::new(&mut ui_state.zoom, 0.4..=2.0).text("Zoom ×"));
 }
 
-/// Paart die Einzelblätter für die Vorschau nach SPEC-08.
-///
-/// Rückgabe: 0-basierte Indizes in `LayoutPlan.pages` pro Spread, `(links,
-/// rechts)`. `None` = leere Innenseite des Umschlags bzw. leere letzte
-/// Innenseite. Seite 1 (Index 0) ist eine einzelne **rechte** Seite, danach
-/// folgen `(2,3), (4,5), …`. Diese Referenz-Paarung wird von den Vorschau-
-/// Tests gegen `gutter_mm` an der Falz geprüft; die sektionsweise Darstellung
-/// (`section_pages`) ordnet die Blätter stattdessen pro Sektion an.
+/// Globaler Seitenindex (0-basiert) -> Index in `Book.sections`.
+/// Die Paarung ist **global**, damit Spreads Sektionsgrenzen überschreiten.
 #[must_use]
-pub fn spread_indices(page_count: usize) -> Vec<(Option<usize>, Option<usize>)> {
-    let mut spreads = Vec::new();
-    if page_count == 0 {
-        return spreads;
+pub fn page_section_indices(book: &Book) -> Vec<usize> {
+    let mut result = Vec::new();
+    for (index, section) in book.sections.iter().enumerate() {
+        for _ in 0..section.pages {
+            result.push(index);
+        }
     }
-    spreads.push((None, Some(0)));
-    let mut index = 1;
-    while index < page_count {
-        let right = (index + 1 < page_count).then_some(index + 1);
-        spreads.push((Some(index), right));
-        index += 2;
-    }
-    spreads
+    result
 }
 
-/// Rendert die Seiten einer Sektion als kompakte Buchvorschau.
-///
-/// Ein Klick auf ein platziertes Bild liefert `(SectionId, PhotoId)` für die
-/// Bildoptionen. Ist noch kein `LayoutPlan` vorhanden, werden `section.pages`
-/// leere Platzhalter gezeigt (eine neue Sektion hat standardmäßig eine Seite).
+/// Anzahl der Doppelseiten für die Kopfzeile.
 #[must_use]
-pub fn section_pages(
+pub fn spread_count(page_count: usize) -> usize {
+    spread_indices(page_count).len()
+}
+
+/// Referenz auf den Plan — für die Composition Root (kein Slice-Import nötig).
+#[must_use]
+pub fn page_count(plan: &LayoutPlan) -> usize {
+    plan.pages.len()
+}
+
+/// Zeichnet **eine** Doppelseite (zwei Blätter + Falz + optionaler Streifen).
+///
+/// `left`/`right` sind globale 0-basierte Seitenindizes aus `spread_indices`;
+/// `None` = leere Innenseite des Umschlags (Seite 1) bzw. leere letzte Seite.
+/// Ein Klick auf ein Bild (Area oder Streifen) liefert `(SectionId, PhotoId)`.
+#[must_use]
+#[allow(clippy::too_many_arguments)]
+pub fn draw_spread(
     ui: &mut Ui,
     state: &AppState,
     ui_state: &mut UiState,
-    section_id: &SectionId,
+    spread_index: usize,
+    left: Option<usize>,
+    right: Option<usize>,
+    page_sections: &[usize],
 ) -> Option<(SectionId, PhotoId)> {
     ui_state.ingest(ui.ctx());
 
@@ -133,78 +141,225 @@ pub fn section_pages(
     let base = 190.0_f32 * ui_state.zoom;
     let aspect = (settings.page_width_mm / settings.page_height_mm).max(0.2);
     let page_size = Vec2::new(base * as_f32(aspect), base);
-    let cell_size = page_size + Vec2::new(0.0, 18.0);
+    let spread_w = 2.0 * page_size.x;
+    let label_h = 18.0;
+    let caption_h = 30.0;
+    let cell_size = Vec2::new(spread_w, page_size.y + label_h + caption_h);
 
-    let plan_pages: Vec<&PageLayout> = state
+    let (cell, _) = ui.allocate_exact_size(cell_size, egui::Sense::hover());
+    let pages_top = cell.min + Vec2::new(0.0, label_h);
+    let left_slot = EguiRect::from_min_size(pages_top, page_size);
+    let right_slot = EguiRect::from_min_size(pages_top + Vec2::new(page_size.x, 0.0), page_size);
+    let spread_rect = EguiRect::from_min_size(pages_top, Vec2::new(spread_w, page_size.y));
+
+    // Rahmen + Überschrift machen die Zusammengehörigkeit sichtbar. Der
+    // Painter wird geklont, damit danach `&mut ui` für Interaktionen frei ist.
+    let painter = ui.painter().clone();
+    painter.rect_stroke(
+        spread_rect,
+        3.0,
+        Stroke::new(1.5, Color32::from_gray(105)),
+        egui::StrokeKind::Middle,
+    );
+    let page_numbers = |index: Option<usize>| -> String {
+        index.map_or_else(|| "–".to_owned(), |value| (value + 1).to_string())
+    };
+    painter.text(
+        cell.min + Vec2::new(2.0, 1.0),
+        egui::Align2::LEFT_TOP,
+        format!(
+            "Doppelseite {} · Seiten {} / {}",
+            spread_index + 1,
+            page_numbers(left),
+            page_numbers(right)
+        ),
+        egui::FontId::proportional(11.0),
+        Color32::from_gray(150),
+    );
+
+    // Plan nur verwenden, wenn er zur aktuellen Seitenzahl passt (vor dem
+    // ersten Debounce-Lauf gibt es noch keinen ⇒ Platzhalter).
+    let plan: Option<&LayoutPlan> = state
         .layout
         .as_ref()
-        .map(|plan| {
-            plan.pages
-                .iter()
-                .filter(|page| &page.section_id == section_id)
-                .collect()
-        })
-        .unwrap_or_default();
-    let fallback = state
-        .book
-        .section(section_id)
-        .map_or(1, |section| usize::from(section.pages).max(1));
-    let count = if plan_pages.is_empty() {
-        fallback
-    } else {
-        plan_pages.len()
-    };
+        .filter(|plan| plan.pages.len() == page_sections.len());
+    let page_at =
+        |index: usize| -> Option<&PageLayout> { plan.and_then(|plan| plan.pages.get(index)) };
+    let band: Option<&SpanPlacement> = plan.and_then(|plan| {
+        plan.spans
+            .iter()
+            .find(|span| span.spread_index == spread_index)
+    });
 
     let mut clicked = None;
-    ui.horizontal_wrapped(|ui| {
-        ui.spacing_mut().item_spacing = Vec2::splat(12.0);
-        for index in 0..count {
-            let page_index = u16::try_from(index + 1).unwrap_or(u16::MAX);
-            let page = plan_pages.get(index).copied();
-            let (cell, _) = ui.allocate_exact_size(cell_size, egui::Sense::hover());
-            let slot = EguiRect::from_min_size(cell.min, page_size);
-            draw_page(ui.painter(), settings, page, slot, &ui_state.textures);
-            ui.painter().text(
-                slot.min + Vec2::new(0.0, page_size.y + 2.0),
-                egui::Align2::LEFT_TOP,
-                format!("Seite {}", index + 1),
-                egui::FontId::proportional(11.0),
-                Color32::from_gray(160),
-            );
-            if let Some(page) = page {
-                for (area_index, area) in page.areas.iter().enumerate() {
-                    let rect = area_rect(settings, area.rect_mm, slot);
-                    let response = ui.interact(
-                        rect,
-                        egui::Id::new(("area", section_id.as_str(), page_index, area_index)),
-                        egui::Sense::click(),
-                    );
-                    if response.hovered() {
-                        ui.painter().rect_stroke(
-                            rect,
-                            0.0,
-                            Stroke::new(2.0, Color32::from_rgb(80, 180, 255)),
-                            egui::StrokeKind::Middle,
-                        );
-                    }
-                    if response.clicked() {
-                        clicked = Some((section_id.clone(), area.photo_id.clone()));
-                    }
-                }
+
+    // Linkes Blatt (bei Seite 1 = leere Innenseite des Umschlags).
+    if let Some(index) = left {
+        let slot = left_slot;
+        let page = page_at(index);
+        draw_page(
+            ui,
+            settings,
+            page,
+            slot,
+            &ui_state.textures,
+            band.is_some(),
+            "leere Seite",
+        );
+        page_caption(ui, slot, index, page_sections, state);
+        if let Some(page) = page {
+            if let Some(hit) = collect_clicks(ui, settings, page, slot, spread_index, 0) {
+                clicked = Some(hit);
             }
         }
-    });
+    } else {
+        draw_blank(ui, left_slot, "Innenseite\ndes Umschlags");
+        // Seite 1 beginnt rechts — links bleibt bewusst leer.
+    }
+
+    // Rechtes Blatt.
+    if let Some(index) = right {
+        let slot = right_slot;
+        let page = page_at(index);
+        draw_page(
+            ui,
+            settings,
+            page,
+            slot,
+            &ui_state.textures,
+            band.is_some(),
+            "leere Seite",
+        );
+        page_caption(ui, slot, index, page_sections, state);
+        if let Some(page) = page {
+            if let Some(hit) = collect_clicks(ui, settings, page, slot, spread_index, 1) {
+                clicked = Some(hit);
+            }
+        }
+    } else {
+        draw_blank(ui, right_slot, "leere\nRückseite");
+    }
+
+    // Falz in der Seitenmitte (sichtbare Trennlinie + Schatten).
+    let fold_x = pages_top.x + page_size.x;
+    painter.rect_filled(
+        EguiRect::from_min_size(
+            Pos2::new(fold_x - 1.0, pages_top.y),
+            Vec2::new(2.0, page_size.y),
+        ),
+        0.0,
+        Color32::from_gray(120),
+    );
+    painter.rect_filled(
+        EguiRect::from_min_size(
+            Pos2::new(fold_x - 9.0, pages_top.y),
+            Vec2::new(8.0, page_size.y),
+        ),
+        0.0,
+        Color32::from_black_alpha(16),
+    );
+    painter.rect_filled(
+        EguiRect::from_min_size(
+            Pos2::new(fold_x + 1.0, pages_top.y),
+            Vec2::new(8.0, page_size.y),
+        ),
+        0.0,
+        Color32::from_black_alpha(16),
+    );
+
+    // Streifen über die Falz (M4): Spread-Koordinaten → Bildschirm.
+    if let Some(span) = band {
+        let sx = f64::from(spread_w) / (2.0 * settings.page_width_mm).max(1.0);
+        let sy = f64::from(page_size.y) / settings.page_height_mm.max(1.0);
+        let rect = EguiRect::from_min_size(
+            pages_top + Vec2::new(as_f32(span.rect_mm.x * sx), as_f32(span.rect_mm.y * sy)),
+            Vec2::new(as_f32(span.rect_mm.w * sx), as_f32(span.rect_mm.h * sy)),
+        );
+        draw_band(ui, span, rect, &ui_state.textures);
+        let response = ui.interact(
+            rect,
+            egui::Id::new(("span", spread_index)),
+            egui::Sense::click(),
+        );
+        if response.hovered() {
+            ui.painter().rect_stroke(
+                rect,
+                0.0,
+                Stroke::new(2.0, Color32::from_rgb(80, 180, 255)),
+                egui::StrokeKind::Middle,
+            );
+        }
+        if response.clicked() {
+            clicked = Some((span.section_id.clone(), span.photo_id.clone()));
+        }
+    }
+
+    clicked
+}
+
+/// Seitenzahl + Sektionsname unter einem Blatt. Bei sektionsübergreifenden
+/// Spreads stehen links/rechts unterschiedliche Namen — die Grenze ist damit
+/// direkt sichtbar.
+fn page_caption(ui: &Ui, slot: EguiRect, index: usize, page_sections: &[usize], state: &AppState) {
+    let section_name = page_sections
+        .get(index)
+        .and_then(|&section_index| state.book.sections.get(section_index))
+        .map_or("–", |section| section.name.as_str());
+    ui.painter().text(
+        slot.min + Vec2::new(0.0, slot.height() + 3.0),
+        egui::Align2::LEFT_TOP,
+        format!("Seite {} · {}", index + 1, section_name),
+        egui::FontId::proportional(11.0),
+        Color32::from_gray(150),
+    );
+}
+
+/// Sammelt Klicks auf die Areas eines Blatts (mit Hover-Rahmen).
+fn collect_clicks(
+    ui: &Ui,
+    settings: &Settings,
+    page: &PageLayout,
+    slot: EguiRect,
+    spread_index: usize,
+    half: usize,
+) -> Option<(SectionId, PhotoId)> {
+    let mut clicked = None;
+    for (area_index, area) in page.areas.iter().enumerate() {
+        let rect = area_rect(settings, area.rect_mm, slot);
+        let response = ui.interact(
+            rect,
+            egui::Id::new(("area", spread_index, half, area_index)),
+            egui::Sense::click(),
+        );
+        if response.hovered() {
+            ui.painter().rect_stroke(
+                rect,
+                0.0,
+                Stroke::new(2.0, Color32::from_rgb(80, 180, 255)),
+                egui::StrokeKind::Middle,
+            );
+        }
+        if response.clicked() {
+            clicked = Some((page.section_id.clone(), area.photo_id.clone()));
+        }
+    }
     clicked
 }
 
 /// Zeichnet ein weißes Blatt mit den (nicht gestreckten) Bildrahmen.
+/// `suppress_empty` verhindert den „leere Seite"-Hinweis auf Streifen-Seiten,
+/// weil dort der Streifen als Overlay liegt.
+#[allow(clippy::too_many_arguments)]
 fn draw_page(
-    painter: &egui::Painter,
+    ui: &Ui,
     settings: &Settings,
     page: Option<&PageLayout>,
     slot: EguiRect,
     textures: &HashMap<PhotoId, egui::TextureHandle>,
+    suppress_empty: bool,
+    blank_label: &str,
 ) {
+    let painter = ui.painter();
     painter.rect_filled(slot, 0.0, Color32::WHITE);
     painter.rect_stroke(
         slot,
@@ -214,11 +369,15 @@ fn draw_page(
     );
 
     let Some(page) = page else {
-        empty_hint(painter, slot);
+        if !suppress_empty {
+            draw_blank_label(painter, slot, blank_label);
+        }
         return;
     };
     if page.areas.is_empty() {
-        empty_hint(painter, slot);
+        if !suppress_empty {
+            draw_blank_label(painter, slot, blank_label);
+        }
         return;
     }
 
@@ -239,13 +398,48 @@ fn draw_page(
     }
 }
 
-fn empty_hint(painter: &egui::Painter, slot: EguiRect) {
+/// Zeichnet das Bild über der Falz **wie ein normales Foto** (nicht-destruktiver
+/// Crop-Viewport). Bewusst ohne Text-Overlay und ohne dauerhaften Rahmen
+/// (Nutzerbeschluss 2026-12-04); die Hover-Markierung in `draw_spread` bleibt
+/// als Interaktions-Feedback erhalten.
+fn draw_band(
+    ui: &Ui,
+    span: &SpanPlacement,
+    rect: EguiRect,
+    textures: &HashMap<PhotoId, egui::TextureHandle>,
+) {
+    let painter = ui.painter();
+    if let Some(texture) = textures.get(&span.photo_id) {
+        let uv = cover_crop_uv(span.rect_mm, texture_aspect(texture));
+        let uv_rect = EguiRect::from_min_max(
+            Pos2::new(as_f32(uv.x), as_f32(uv.y)),
+            Pos2::new(as_f32(uv.right()), as_f32(uv.bottom())),
+        );
+        painter.image(texture.id(), rect, uv_rect, Color32::WHITE);
+    } else {
+        painter.rect_filled(rect, 0.0, Color32::from_gray(205));
+    }
+}
+
+fn draw_blank(ui: &Ui, slot: EguiRect, label: &str) {
+    let painter = ui.painter();
+    painter.rect_filled(slot, 0.0, Color32::from_gray(235));
+    painter.rect_stroke(
+        slot,
+        0.0,
+        Stroke::new(1.0, Color32::from_gray(160)),
+        egui::StrokeKind::Middle,
+    );
+    draw_blank_label(painter, slot, label);
+}
+
+fn draw_blank_label(painter: &egui::Painter, slot: EguiRect, label: &str) {
     painter.text(
         slot.center(),
         egui::Align2::CENTER_CENTER,
-        "leere Seite",
+        label,
         egui::FontId::proportional(11.0),
-        Color32::from_gray(180),
+        Color32::from_gray(170),
     );
 }
 
@@ -272,10 +466,4 @@ fn texture_aspect(texture: &egui::TextureHandle) -> f64 {
     let [width, height] = texture.size();
     let (width, height) = (width.max(1), height.max(1));
     (width as f64) / (height as f64)
-}
-
-/// Referenz auf den Plan — für die Composition Root (kein Slice-Import nötig).
-#[must_use]
-pub fn page_count(plan: &LayoutPlan) -> usize {
-    plan.pages.len()
 }

@@ -13,6 +13,14 @@ gefüllt werden. Ohne diese Datei gilt ausschließlich:
 (`cewe2pdf`) ist auf dieser Maschine nicht verfügbar und wird nie als „bestanden"
 gemeldet.
 
+**Neu (2026-12-03, M4+): Doppelseiten & Falz-Streifen.** Zwei Seiten gehören
+immer zusammen: die Vorschau zeigt das ganze Buch als **globale** Folge von
+Doppelseiten mit sichtbarer Falz — auch über Sektionsgrenzen hinweg, **Seite 1
+beginnt rechts** (einzelne rechte Seite). Fotos können optional als „über die
+Seitenmitte spannend" markiert werden (`Photo.span`); der Solver legt sie als
+Streifen über die Falz (`LayoutPlan.spans`), die übrigen Fotos füllen den Platz
+rundherum (oben, unten, links/rechts daneben). Details in Kapitel 3c.
+
 ---
 
 # 0. Setup & Arbeitsregeln — *vor* dem ersten Feature-Code
@@ -28,11 +36,16 @@ gemeldet.
 | Nightly | **Verboten.** Alle `rustfmt`/Clippy-Optionen müssen auf stable funktionieren (deshalb keine `imports_granularity`/`group_imports`) |
 | Externe Tools | `cargo-deny`, optional `cewe2pdf` + `pdfinfo`/`qpdf` als Validierungs-Orakel (siehe 0.4) |
 
-> ✅ **Toolchain-Status (2026-11-30, verifiziert):** Installiert sind Rust **1.100.1** als
-> `stable-x86_64-pc-windows-gnu` (rustfmt + clippy), **MinGW-WinLibs 16.2** als Linker und
-> **cargo-deny 0.22.2**. L0 läuft damit vollständig grün:
-> `powershell -NoProfile -File scripts/l0.ps1` → `L0 fmt=0 clippy=0 test=0 deny=0`.
+> ✅ **Toolchain-Status (2026-12-03, verifiziert):** Installiert sind Rust **1.93.0** als
+> `stable-x86_64-pc-windows-msvc` (Default, rustfmt + clippy; kein MinGW-Linker nötig) und
+> **cargo-deny 0.21.0** (gepinnt, weil 0.22.x rustc ≥ 1.95 verlangt). Kanonischer L0-Lauf
+> `powershell -NoProfile -File scripts/l0.ps1` → `L0 fmt=0 clippy=0 test=0 deny=0` /
+> `L0 GRUEN` (verifiziert 2026-12-03, Exit 0).
 > Details und Installationsbefehle für andere Maschinen: [`docs/SETUP.md`](docs/SETUP.md).
+>
+> ⚠️ **Drift gegenüber 2026-11-30:** damals war `stable-x86_64-pc-windows-gnu` + MinGW-WinLibs
+> 16.2 Default. `scripts/l0.ps1` erkennt die aktive Toolchain und verlangt `gcc.exe` nur noch
+> bei `*-windows-gnu`.
 >
 > ⚠️ **Noch nicht verfügbar:** echtes **Python** (`python.exe` ist nur der Microsoft-Store-Stub)
 > und damit das L2-Oracle `cewe2pdf`. Das wird erst ab **M3b** gebraucht und ist bis dahin im
@@ -130,8 +143,8 @@ Reine Invarianten, vollständig headless prüfbar:
 
 - Golden-Tests: fester RNG-Seed ⇒ byte-identischer `LayoutPlan` gegen `validation/fixtures/`.
 - Keine Überlappung, alle Rects innerhalb `margin_mm` / `gutter_mm`, Abstände ≥ `gap_mm − ε`.
-- Kein Strecken: sichtbarer `<cutout>`-Ausschnitt hat das Rahmen-Seitenverhältnis, Bilddaten bleiben vollständig; Lesereihenfolge erhalten.
-- Flächenverhältnis pro Foto innerhalb Toleranz seines `Weight`.
+- Kein Strecken: sichtbarer `<cutout>`-Ausschnitt hat das Rahmen-Seitenverhältnis, Bilddaten bleiben vollständig; **weiche Reihenfolge** (Beschluss 2026-12-03: grobe Seitenzuordnung, Tie-Break bei gleichen Gewichten — Größe hat Vorrang).
+- **Flächenverhältnis pro Foto innerhalb Toleranz seines `Weight`** (primärer Flächenschlüssel, pro Einzelblatt).
 - Jede der `pages` Einzelblätter gefüllt (außer explizit gepaddete Leerseiten).
 
 ### L2 — Export-Tasks (`slices/export_cewe`) — **agent-ausführbar**
@@ -237,13 +250,14 @@ implementiert**. Die `.mcfx`-Spezifikation stammt aus der Recherche zu
 // kernel/ — bewusst SEHR klein
 struct Book     { template: Option<PathBuf>, settings: Settings, sections: Vec<Section> }
 struct Section  { id, name: String, pages: u16, photos: Vec<Photo> }  // pages = EINZELBLÄTTER
-struct Photo    { id, path: PathBuf, px: (u32, u32), exif_rot: u16, weight: Weight }
+struct Photo    { id, path: PathBuf, px: (u32, u32), exif_rot: u16, weight: Weight, span: bool }
 enum  Weight    { Large, Medium, Small, Tiny }       // 5.0 / 3.0 / 1.0 / 0.5
 struct Settings { gap_mm, margin_mm, gutter_mm, min_slot_mm, ratios: [f64; 4] }
 
-struct LayoutPlan { pages: Vec<PageLayout> }         // EIN PageLayout = EIN Einzelblatt
-struct PageLayout { section_id, page_index: u16, areas: Vec<PlacedPhoto> }
+struct LayoutPlan { pages: Vec<PageLayout>, spans: Vec<SpanPlacement> }
+struct PageLayout { section_id, page_index: u16, areas: Vec<PlacedPhoto> }  // page_index = GLOBAL 1-basiert
 struct PlacedPhoto{ photo_id, rect_mm: Rect }        // Rahmen; Ausschnitt via cover_crop_uv (SPEC-11/19)
+struct SpanPlacement { photo_id, section_id, spread_index, rect_mm }  // rect_mm in SPREAD-Koordinaten (0..2W)
 ```
 
 `LayoutPlan` ist der **einzige Vertrag** zwischen `layout`, `preview` und `export_cewe`.
@@ -267,27 +281,70 @@ Projektdatei `*.foto.json` — leichtgewichtig, **keine Bildkopien** (Pfade + `m
 # 3. Layout-Engine
 
 - **Stufe A — DP:** verteilt Fotos einer Sektion als zusammenhängende Blöcke auf ihre `pages`
-  Einzelblätter. Ziel: **maximale belegte Foto-Fläche** (Füllgrad, identisch zu Stufe B
-  berechnet), dazu Balance von Gewichtssumme und Fotoanzahl, Strafe für leere Seiten,
-  Erhalt der Lesereihenfolge, 1–8 Fotos/Seite, `min_slot_mm`.
+  Einzelblätter. Die Blöcke erhalten die Reihenfolge als **grobe** Seitenzuordnung
+  (ein Bild weit nach hinten schieben ⇒ andere Seite). Ziel: Balance der **Gewichtssumme**
+  pro Seite („Groß" braucht mehr Flächenbudget als „Klein"), dazu maximal belegte
+  Foto-Fläche (Füllgrad, identisch zu Stufe B berechnet), Strafe für leere Seiten,
+  1–8 Fotos/Seite, `min_slot_mm`. **Keine** Balance der Fotoanzahl mehr — Beschluss
+  2026-12-03 (Größe vor Reihenfolge).
 - **Stufe B — bündige Zeilen** („Justified Rows", ein Zeilen-major-Slicing-Tree nach
   Fan 2012 / `QLayout`): die Nutzfläche wird in Zeilen zerlegt, jede Zeile per DP in
   Spalten. Eine Zeile füllt die nutzbare Breite exakt; alle ihre Rahmen teilen **Höhe und
-  Ober-/Unterkante**, zwischen Fotos und Zeilen liegt exakt `gap_mm`. Wird eine Partition
-  gestaucht, behalten die Rahmen ihre volle Breite: `cover_crop_uv` (SPEC-11/19) setzt einen
-  zentrierten, **nicht-destruktiven** `<cutout>`-Ausschnitt, den man in dm später
-  verschieben kann. **Kein Strecken**, kein Mittelbalken, kein rechter Streifen; die
-  Bilddaten bleiben vollständig in der BLOB-Zeile (AGENTS.md §2).
-- Die Partition wird pro Zeilenanzahl per DP optimiert; in die **Gesamtkosten** der
-  Zeilenanzahl geht zusätzlich der tatsächliche Weißanteil **nach** der Stauchung ein
-  (`1 − Füllgrad`, linear in `scale`), damit eine Partition mit zu hohen Naturhöhen
-  nicht unbemerkt Weiß lässt (deterministisch, **kein GA/RNG**,
-  reproduzierbare Golden-Tests). Die Gewichte (`Settings.ratios`) sind
-  eine **weiche Präferenz** in der Kostenfunktion (Gewichtssumme pro Zeile), nicht mehr
-  eine harte Flächen-Invariante — Beschluss 2026-12-01, siehe `docs/VALIDATION.md` L1.7.
-  Eine harte ±20 %-Flächenbindung erzwang bei gemischten Seitenverhältnissen gleiche
-  Flächen und damit genau die versetzten, lückenhaften Layouts, die ersetzt wurden.
+  Ober-/Unterkante**, zwischen Fotos und Zeilen liegt exakt `gap_mm`. **Zeilenhöhe ∝
+  Gewichtssumme der Zeile, Rahmenbreite ∝ Gewicht des einzelnen Fotos** ⇒ die Rahmenfläche
+  ist **pro Einzelblatt** proportional zu `Settings.ratios` (Groß ≈ 5× Klein), unabhängig
+  von Position und nativem Seitenverhältnis. Ein Blatt mit nur einem Foto füllt es
+  vollständig (L1.10); Stufe A balanciert die Gewichtssummen über die Seiten. Innerhalb einer Seite wird **stabil nach Gewicht absteigend**
+  sortiert: Reihenfolge bleibt nur als Tie-Break bei gleichen Gewichten (weich).
+  `cover_crop_uv` (SPEC-11/19) setzt dazu einen zentrierten, **nicht-destruktiven**
+  `<cutout>`-Ausschnitt, den man in dm später verschieben kann. **Kein Strecken**,
+  kein Mittelbalken, kein rechter Streifen; die Bilddaten bleiben vollständig in der
+  BLOB-Zeile (AGENTS.md §2).
+- Die Partition wird pro Zeilenanzahl per DP optimiert: minimiert wird die Abweichung des
+  Rahmen-Seitenverhältnisses vom nativen Bildverhältnis (möglichst wenig Crop), bei
+  Mindestbreite `min_slot_mm` pro Rahmen — das gruppiert ähnliche Größen, ohne die
+  Flächenzuordnung anzutasten. In die Gesamtkosten geht zusätzlich der Weißanteil
+  (`1 − Füllgrad`) ein (deterministisch, **kein GA/RNG**, reproduzierbare Golden-Tests).
+  **Beschluss 2026-12-03:** Gewichte sind wieder der primäre Flächenschlüssel, nicht mehr
+  nur eine weiche Präferenz. Die harte ±20 %-Flächenbindung war am 2026-12-01 entfernt
+  worden, weil sie ohne Crop-Viewport gleiche Flächen und damit versetzte, lückenhafte
+  Layouts erzwang; mit dem nicht-destruktiven `<cutout>` (Stufe B, M3b) lässt sich die
+  Flächenproportionalität **ohne** Lücken und ohne Strecken wiederherstellen. Siehe
+  `docs/VALIDATION.md` L1.7.
 - Debounce 80 ms über `PhotosAdded | WeightChanged | PageCountChanged | SectionsReordered | GapChanged`.
+
+## 3c — Doppelseiten & Streifen über die Falz (M4)
+
+Die Seitenzählung ist **global** (1-basiert über alle Sektionen), nicht
+sektions-lokal: nur so zeigt der Gutter in einem Spread `(2k, 2k+1)` auf beiden
+Hälften zur Falz. `kernel::layout::spread_indices(n)` ist die **einzige Quelle
+der Wahrheit** für die Paarung — Seite 1 = einzelne **rechte** Seite, danach
+`(2,3), (4,5), …`, eine verbleibende letzte Seite allein links. Die Paarung
+gilt über Sektionsgrenzen hinweg (Nutzerbeschluss 2026-12-03); `preview`,
+`solve` und `export_cewe` lesen dieselbe Funktion (kein zweites Modell).
+
+- **Vorschau:** einheitliche, globale Folge von Doppelseiten mit Rahmen,
+  sichtbarer Falzlinie, Seitenzahlen + Sektionsnamen je Blatt. Kompakte
+  Sektions-Editierleiste (Kopf, Drag&Drop, `+ Sektion`) bleibt separat.
+- **`Photo.span`:** optionales Flag (per `#[serde(default)]` rückwärtslesbar),
+  gesetzt über `Event::SpanSet` im `spans`-Slice (Toggle in den Bildoptionen).
+- **Solver:** markierte Fotos werden **einem** vollen Spread zugeordnet
+  (bevorzugt ein Spread innerhalb derselben Sektion, sonst sektionsübergreifend;
+  Überschuss wird normal einsortiert). Das Bild liegt **mittig über der Falz**
+  in **Spread-Koordinaten**: Breite = `Höhe × native Aspect Ratio` (ein 4:3-Foto
+  bleibt 4:3, ein Panorama wird breiter), horizontal auf `x = W` zentriert,
+  vertikal zentriert; Höhe ≤ 50 % der Nutzfläche, Breite zwischen `W/4` und der
+  vollen Spread-Nutzbreite. **Kein Vollbreit-Zwang** — der Platz links/rechts
+  daneben wird mit Fotos **gefüllt** (Nutzerbeschluss 2026-12-04). Die zwei
+  Blätter des Spreads behalten ihre übrigen Fotos und werden per
+  `layout_in_rect` in bis zu drei Regionen **rund um das Bild** angeordnet
+  (oben, unten, links/rechts daneben; gewichtsdichte-balanciert verteilt,
+  global gewichtssortiert, kein Überlappen, `gap_mm` Abstand zum Bild).
+- **Export:** der Streifen liegt als `<area>` auf dem **geraden Carrier** des
+  Spreads (SPEC-08: alle Areas einer Doppelseite auf dem geraden `pagenr`),
+  in Spread-Koordinaten ohne `x`-Offset — dieselbe nicht-destruktive
+  `<cutout>`-Logik (SPEC-11/19), BLOB bleibt vollständig. L2-Checks
+  (Koordinaten ≤ Spread-Grenzen, `zposition` monoton) bleiben gültig.
 
 ---
 
@@ -322,10 +379,11 @@ Regeln: kein Slice importiert Interna eines anderen; nur `kernel` + Events. Kein
 `utils/`. Querschnittliches (Thumbnails) liegt im Slice, der es braucht. Verletzungen werden von
 `tests/slice_boundaries.rs` erkannt.
 
-**Preview:** Seiten zur Ansicht paarweise nebeneinander mit dezenter Falzlinie, gelayoutet wird
-pro Einzelblatt. Weiße Blätter, echte Seitenverhältnisse, 256-px-Thumbnails im LRU-Cache aus
-Hintergrundthread, Zoom, Seitennummern, Sektions-Header. Warn-Badges („9 Bilder auf 2 Seiten",
-„< 150 dpi bei ‚Groß'"). Bewusst **kein** Buch-Rendering: keine Schriften, kein Beschnitt, kein CMYK.
+**Preview:** einheitliche, **globale** Doppelseiten-Vorschau (siehe 3c): je Spread
+zwei weiße Blätter nebeneinander mit sichtbarer Falz, Rahmen, Seitenzahlen und
+Sektionsnamen; Streifen werden über die Falz gelegt. Gelayoutet wird pro
+Einzelblatt, 256-px-Thumbnails im LRU-Cache aus Hintergrundthread, Zoom.
+Bewusst **kein** Buch-Rendering: keine Schriften im Layout, kein Beschnitt, kein CMYK.
 
 ---
 
@@ -407,6 +465,7 @@ Dependencies werden **Slice für Slice** hinzugefügt — nie im Voraus. Vor jed
 | **M3a** | **Template-Probe** | Kalibrierungs-`.mcfx` + `probe_expected.toml` erzeugt | L0 + **L3** | ⚠️ Artefakte da; `probe_result.toml` fehlt (Mensch) |
 | **M3b** | CEWE-Export | 1 Foto → `.mcfx` → Vollbuch; Preserve-and-Replace | L0 + **L2** + Oracle | ⚠️ L2 grün; Oracle `nicht verfügbar`; L3 offen ⇒ **nicht „dm-kompatibel"** |
 | **M4** | Politur | Settings (inkl. `gutter_mm`), Thumbcache, DPI-Warnungen, Undo/Redo | L0 | ✅ umgesetzt, L0 grün |
+| **M4+** | Doppelseiten & Streifen | Globale Spread-Paarung (Seite 1 rechts), einheitliche Vorschau, `Photo.span` → `LayoutPlan.spans`, Streifen-Export | L0 + L1 + L2 | ✅ umgesetzt, L0/L1/L2 grün |
 
 M3a ist die direkte Konsequenz aus „Einzelblatt + nur `.mcfx`": ohne `.mcf`-Zwischenschritt und
 ohne QLayout fehlt uns jede zweite Instanz für die Seitenzuordnung — also bauen wir sie uns selbst.

@@ -2,24 +2,30 @@
 
 > Ergänzt [`PLAN.md`](../PLAN.md) Kapitel 0 und [`VALIDATION.md`](VALIDATION.md) L0.
 
-## 0. Verifizierter Stand dieser Maschine (2026-11-30)
+## 0. Verifizierter Stand dieser Maschine (2026-12-03)
+
+> **Toolchain-Drift gegenüber 2026-11-30:** Der Default wurde auf die
+> **MSVC**-Toolchain umgestellt; MinGW/`gcc.exe` und das gnu-Target werden
+> nicht mehr benötigt. `scripts/l0.ps1` prüft deshalb nur noch bei einer aktiv
+> umgestellten `*-windows-gnu`-Toolchain zusätzlich `gcc.exe`.
 
 | Komponente | Version / Pfad | Status |
 |---|---|---|
-| Rust | **1.100.1**, `stable-x86_64-pc-windows-gnu` (Default), rustfmt 1.11.0, clippy 0.1.100 | ✅ installiert |
-| MSVC-Toolchain | `stable-x86_64-pc-windows-msvc` | ⚠️ ebenfalls installiert, aber **nicht Default** (kein `link.exe` vorhanden) |
-| Linker | **MinGW-WinLibs 16.2.0** (`gcc.exe`, `ar.exe`, `dlltool.exe`) via scoop | ✅ installiert |
-| `cargo-deny` | **0.22.2**, vorkompiliertes Windows-Binary mit SHA256-Prüfung in `~/.cargo/bin/` | ✅ installiert |
+| Rust | **1.93.0**, `stable-x86_64-pc-windows-msvc` (Default), rustfmt + clippy | ✅ installiert |
+| Linker | MSVC (`link.exe` / `rust-lld`); kein MinGW nötig | ✅ `cargo test` linkt sauber |
+| GNU-Toolchain / MinGW-WinLibs | `stable-x86_64-pc-windows-gnu` / `gcc.exe` | ⚠️ nicht (mehr) Default, nicht mehr installiert |
+| `cargo-deny` | **0.21.0** (gepinnt, siehe §3) in `~/.cargo/bin/` | ✅ installiert |
 | `just` | — | ❌ nicht installiert (optional, Komfort) |
 | Python | nur Microsoft-Store-Stub | ❌ **fehlt** ⇒ L2-Oracle bis M3b `nicht verfügbar` |
 | `cewe2pdf` / `pdfinfo` | — | ❌ fehlt (erst ab M3b nötig) |
 | dm-Template | — | ❌ menschlich anzulegen (ab M3a) |
 
-**Warum GNU statt MSVC:** Auf dem Rechner ist kein Visual Studio / Windows SDK vorhanden,
-also kein `link.exe` und keine `kernel32.lib`. Statt 2–3 GB Build Tools zu installieren, wurde
-`mingw-winlibs` (~106 MB) + die Rust-GNU-Toolchain verwendet. `cargo test` linkt damit sauber.
-Ein normales neues Terminal findet alles über den User-PATH; die **Agent-Shell hat ein gecachtes
-PATH**, deshalb gibt es `scripts/l0.ps1`.
+**Warum MSVC:** Auf dieser Maschine ist inzwischen die MSVC-Toolchain Default;
+`cargo build`/`cargo test` linken damit ohne `gcc.exe`. Früher (2026-11-30) war
+kein `link.exe` vorhanden, weshalb `mingw-winlibs` (~106 MB) + das gnu-Target
+verwendet wurden — das ist nicht mehr nötig. Ein normales neues Terminal findet
+alles über den User-PATH; die **Agent-Shell hat ein gecachtes PATH**, deshalb
+gibt es `scripts/l0.ps1`.
 
 ```powershell
 powershell -NoProfile -File scripts/l0.ps1
@@ -47,7 +53,21 @@ cargo clippy --version
 Rust stable, Edition 2021, MSRV `1.85.0` (festgeschrieben in `Cargo.toml` und `clippy.toml`).
 **Kein Nightly** — alle `rustfmt`/Clippy-Optionen sind bewusst stable-only.
 
-## 2. Linker (Windows ohne Visual Studio)
+## 2. Linker (Windows)
+
+**Default seit 2026-12-03: MSVC.** Die Toolchain `stable-x86_64-pc-windows-msvc`
+linkt über `link.exe` / `rust-lld`; es muss kein MinGW installiert werden.
+
+```powershell
+rustup default stable-x86_64-pc-windows-msvc
+rustc -vV                    # host: x86_64-pc-windows-msvc
+cargo test --all-targets     # Link muss ohne gcc.exe funktionieren
+```
+
+**Alternative (nur wenn bewusst auf GNU umgestellt wird):** Ohne Visual Studio /
+Windows SDK fehlt `link.exe`; dann `mingw-winlibs` + gnu-Target verwenden.
+`scripts/l0.ps1` erkennt eine aktive `*-windows-gnu`-Toolchain und prüft in
+diesem Fall zusätzlich `gcc.exe`.
 
 ```powershell
 scoop install mingw-winlibs
@@ -58,21 +78,25 @@ gcc --version
 rustup show          # active toolchain: stable-x86_64-pc-windows-gnu
 ```
 
-**Alternative (schwerer):** `winget install Microsoft.VisualStudio.2022.BuildTools` mit
-`Microsoft.VisualStudio.Workload.VCTools` → dann kann die msvc-Toolchain Default bleiben.
-
 ## 3. `cargo-deny` (L0-Lizenzcheck)
 
 ```powershell
-# Variante A: vorkompiliert (schnell, hier verwendet)
+# Variante A: vorkompiliert (schnell; ohne MSRV-Huerde)
 # https://github.com/EmbarkStudios/cargo-deny/releases -> *-x86_64-pc-windows-msvc.tar.gz
 # SHA256 gegen .sha256-Asset pruefen, cargo-deny.exe nach ~/.cargo/bin/ kopieren
 
-# Variante B: aus Quellen
-cargo install cargo-deny --locked
+# Variante B: aus Quellen — VERSION AN DIE RUSTC-VERSION ANPASSEN.
+# cargo-deny 0.22.x verlangt rustc >= 1.95; mit rustc 1.93 bleibt 0.21.0:
+cargo install cargo-deny --version 0.21.0 --locked
 
 cargo deny --version
 ```
+
+**MSRV-Falle:** Ein nacktes `cargo install cargo-deny --locked` zieht die neueste
+Version (0.22.3) und bricht mit *„requires rustc 1.95.0 or newer"* ab. Immer
+`--version` passend zum aktiven `rustc --version` pinnen oder das
+vorkompilierte Release-Binary nehmen. `deny.toml` ist ab 0.14 getestet;
+`cargo deny check` ist bei Versionswechsel die Autorität.
 
 Wenn nicht installiert: im Task-Report `cargo deny check: nicht verfügbar` vermerken. Die
 Lizenz-Allowlist greift zusätzlich im CI-Job `licenses`. Hinweis: `deny.toml` setzt

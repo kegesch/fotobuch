@@ -69,6 +69,14 @@ src/slices/<name>/ ui.rs · use_case.rs · store.rs · mod.rs · tests/
 - Float-Vergleiche immer mit ε (`clippy::float_cmp = warn`).
 - `Weight`-Ratios: `Large 5.0 / Medium 3.0 / Small 1.0 / Tiny 0.5`, konfigurierbar in `Settings`.
 - `gutter_mm` (Innenrand zur Falz) ist ein eigener Wert, nicht identisch mit `margin_mm`.
+- **Doppelseiten (SPEC-08):** `kernel::layout::spread_indices` ist die einzige Quelle der Wahrheit
+  für die Paarung. **Seite 1 ist eine einzelne rechte Seite**, danach `(2,3), (4,5), …`; die
+  Paarung ist **global** über alle Sektionen (auch über Grenzen hinweg). `PageLayout.page_index`
+  ist die globale 1-basierte Seitenzahl — Gutter-Seite und Export-Carrier folgen daraus, nie
+  eine sektions-lokale Zählung. Ein `Photo.span`-Bild liegt in Spread-Koordinaten
+  (`0 … 2·page_width_mm`), **auf der Falz zentriert** mit Breite aus der nativen Aspect Ratio
+  (kein Vollbreit-Zwang) und geht über die Falz bei `page_width_mm`. Die übrigen Fotos der
+  beiden Blätter füllen den Platz **rundherum** — auch links/rechts daneben, kein Weißraum.
 - Jede reverse-engineerte Format-Annahme bekommt `// SPEC-07: …` mit Verweis auf
   `docs/MCFX_SPEC.md`. Ohne SPEC-Kommentar keine Format-Logik.
 - Rust stable, Edition 2021, MSRV 1.85.0. Formatierung via `cargo fmt` (Unix-LF, siehe
@@ -110,20 +118,27 @@ Installationsschritte: [`docs/SETUP.md`](docs/SETUP.md).
 ```powershell
 powershell -NoProfile -File scripts/l0.ps1
 ```
-Die Agent-Shell startet mit einem **gecachten PATH**; `cargo`/`gcc`/`cargo-deny` sind im
-User-PATH, aber nicht automatisch im Prozess-PATH. Das Skript setzt ihn selbst und meldet
-`L0 GRUEN` oder bricht mit Exit ≠ 0 ab. Die vier nackten Cargo-Kommandos funktionieren in
-einem normalen neuen Terminal ebenfalls.
+Die Agent-Shell startet mit einem **gecachten PATH**; `cargo`/`rustfmt`/`cargo-clippy`/
+`cargo-deny` sind im User-PATH, aber nicht automatisch im Prozess-PATH. Das Skript setzt
+ihn selbst und meldet `L0 GRUEN` oder bricht mit Exit ≠ 0 ab. Der Werkzeug-Preflight
+richtet sich nach der **aktiven** Toolchain: nur bei `*-windows-gnu` wird zusätzlich
+`gcc.exe` verlangt (MSVC braucht keinen MinGW-Linker). Die vier nackten Cargo-Kommandos
+funktionieren in einem normalen neuen Terminal ebenfalls.
 
-**Stand 2026-11-30:** Rust 1.100.1 (`stable-x86_64-pc-windows-gnu`), MinGW-WinLibs 16.2,
-cargo-deny 0.22.2 installiert → L0 grün. **Python / `cewe2pdf` fehlen** ⇒ L2-Oracle bis M3b
-`nicht verfügbar`.
+**Stand 2026-12-03:** Rust 1.93.0 (`stable-x86_64-pc-windows-msvc`, Default),
+`cargo-deny` 0.21.0 (gepinnt: 0.22.x verlangt rustc ≥ 1.95) installiert
+→ `L0 GRUEN` (verifiziert 2026-12-03: `fmt=0 clippy=0 test=0 deny=0`, Exit 0).
+**Python / `cewe2pdf` fehlen** ⇒ L2-Oracle bis M3b `nicht verfügbar`.
+(Drift gegenüber 2026-11-30: gnu-Target + MinGW-WinLibs sind nicht mehr Default;
+Details in [`docs/SETUP.md`](docs/SETUP.md) §0.)
 
 ### L1 — Layout/Preview-Tasks
 Golden-Tests mit festem Seed, Invarianten: keine Überlappung, Rects innerhalb
 `margin_mm`/`gutter_mm`, Abstände ≥ `gap_mm − ε`, **kein Strecken** (Cutout-Ausschnitt hat das
-Rahmen-Seitenverhältnis, Bilddaten vollständig), Reihenfolge erhalten,
-Gewichtsflächen within tolerance.
+Rahmen-Seitenverhältnis, Bilddaten vollständig), **Gewicht vor Reihenfolge**
+(Beschluss 2026-12-03): Gewichtsflächen within tolerance, Reihenfolge nur noch
+**weich** (grob: Seitenzuordnung via zusammenhängende Blöcke; fein: Tie-Break
+innerhalb gleicher Gewichte). Siehe `docs/VALIDATION.md` L1.5 / L1.7.
 
 ### L2 — Export-Tasks
 `cargo test --test export_roundtrip` + `mcfx-check`: Schema, `application_id`,
@@ -167,6 +182,13 @@ Abnahme", **nie** in ein automatisiertes „Done" aufnehmen.
   transitives Dev-ResultSet). Alle vier sind permissiv; AGPL/GPL bleiben gesperrt.
   Zusätzlich wurde `eframe` ohne das `accesskit`-Feature gebaut, weil es auf Linux
   ein `zbus_xml` mit veralteter, von RUSTSEC gemeldeter `quick-xml` zieht.
+- **Ignorierte Advisories (Stand 2026-12-03):** Mit dem aktuellen RustSec-Index meldet
+  `cargo deny check` fünf `unmaintained`-Advisories (keine Schwachstellen) in rein
+  transitiven GUI-Abhängigkeiten (`paste`, `ttf-parser`, `zvariant`, `zbus_names`,
+  `zvariant_derive`; alle „No safe upgrade is available!"). Sie stehen **einzeln mit
+  Begründung** in `deny.toml` → `[advisories].ignore`, nicht als pauschales Abschalten.
+  Bei jedem Dependency-Update Liste prüfen und obsolet gewordene Einträge entfernen.
+  Ein Major-Upgrade von egui/rfd/zbus bleibt ein eigener Task.
 - Templates, `*.foto.json`, generierte `.mcfx`/PDFs und `target/` sind in `.gitignore`.
 
 ## 9. Meilenstein-Regeln

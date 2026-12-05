@@ -21,6 +21,7 @@ fn state_with_photos() -> AppState {
             px: (100, 100),
             exif_rot: 0,
             weight: Weight::Medium,
+            span: false,
         }],
     });
     state

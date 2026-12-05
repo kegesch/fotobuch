@@ -77,6 +77,7 @@ pub fn run(root: &Path) -> Result<Vec<PathBuf>, String> {
             px: (256, 256),
             exif_rot: 0,
             weight: Weight::Medium,
+            span: false,
         });
     }
     book.sections.push(Section {

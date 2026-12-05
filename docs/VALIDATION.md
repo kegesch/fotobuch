@@ -68,23 +68,62 @@ Invarianten (pro `LayoutPlan`, als `assert!` im Test):
    hat dasselbe Seitenverhältnis wie das `rect` (± 1e-6) und liegt vollständig im Bild
    (UV in 0..1). Die Bilddaten bleiben unangetastet; das `rect` beschreibt nur den Rahmen
    und **darf** vom nativen Foto-Seitenverhältnis abweichen (nicht-destruktiver Crop-Viewport).
-5. Reihenfolge der `photo_id`s entspricht der Reihenfolge in `Section.photos`.
+5. **Weiche Reihenfolge** (Beschluss 2026-12-03, ersetzt „Reihenfolge erhalten"):
+   Stufe A liefert zusammenhängende Blöcke ⇒ die **Seitenzuordnung** folgt der Reihenfolge
+   in `Section.photos` (Bild weit nach hinten schieben ⇒ andere Seite der Sektion), und
+   jedes Foto wird genau einmal platziert. Innerhalb einer Seite ist die Reihenfolge der
+   `photo_id`s **nach Gewicht fallend**; die Ursprungsreihenfolge wirkt nur als Tie-Break
+   bei gleichen Gewichten. Feines Verschieben innerhalb einer Seite ändert die Größe nicht.
 6. **Bündigkeit:** Fotos einer Zeile teilen `y`, Höhe und Start-`x`; Zeilen beginnen an der
    linken Nutzfläche. Damit gibt es durchgehende Zeilenlinien statt versetzter Einzel-Slots.
-7. **Gewichte als weiche Präferenz:** `Settings.ratios` gehen als Kostenterm in die
-   Zeilen-DP und die Seiten-DP ein; eine Änderung der `ratios` muss den Plan verändern.
-   Die frühere harte Invariante „Flächenanteil ±20 % des `Weight`-Anteils" ist bewusst
-   aufgehoben (Beschluss 2026-12-01): sie erzwang bei gemischten Seitenverhältnissen
-   gleiche Flächen und damit versetzte, lückenhafte Layouts.
+   *Ausnahme:* Auf Bild-Blättern (M4, L1.13) beginnen Zeilen an ihrer Region, also auch
+   rechts des mittigen Bildes — nicht zwingend an der linken Nutzfläche.
+7. **Gewicht vor Reihenfolge** (Beschluss 2026-12-03, ersetzt L1.7 vom 2026-12-01):
+   `Settings.ratios` sind der **primäre Flächenschlüssel**. **Pro Einzelblatt** ist die
+   Rahmenfläche proportional zum Gewicht (`A_i = W_zeile · H_verfügbar · w_i / Σw`, bis auf
+   den kleinen Lückenanteil der Zeile); eine Änderung der `ratios` muss den Plan verändern,
+   und ein „Groß"-Rahmen muss größer sein als ein „Klein"-Rahmen derselben Seite —
+   unabhängig vom nativen Seitenverhältnis. Ein Blatt mit nur einem Foto füllt es
+   vollständig (L1.10), daher gilt die Proportionalität nicht über Seitengrenzen hinweg.
+    Die frühere weiche Präferenz (nur Kostenterm) und die noch ältere harte
+   ±20 %-Flächenbindung sind damit abgelöst: letztere erzwang 2026-12-01 ohne Crop-Viewport
+   gleiche Flächen und versetzte, lückenhafte Layouts; mit dem nicht-destruktiven
+   `<cutout>` (Stufe B) ist die Flächenproportionalität ohne Lücken/Strecken möglich.
 8. Jede der `pages` Einzelblätter hat ≥ 1 Area (außer markierte Leerseiten aus dem Padding).
 9. `sum(section.pages) == LayoutPlan.pages.len()`.
 10. **Füllgrad:** Standard-Fixture ≥ 70 % je Seite, Screenshot-Regression ≥ 80 % je Seite,
-    Golden-Mittelwert ≥ 70 %. Ein einzelnes Foto nutzt die volle Slot-Breite (kein
-    `FILL`-Deckel). Da der Crop-Viewport die Rahmen füllt, ist der Füllgrad die belegte
-    **Rahmen**fläche; die Bilddaten selbst bleiben vollständig (kein destruktives Cropping).
+    Golden-Mittelwert ≥ 70 %. Ein einzelnes Foto nutzt die **volle** Slot-Fläche (kein
+    `FILL`-Deckel): Zeilenhöhe ∝ Gewichtssumme, Breite ∝ Einzelgewicht. Da der Crop-Viewport
+    die Rahmen füllt, ist der Füllgrad die belegte **Rahmen**fläche; die Bilddaten selbst
+    bleiben vollständig (kein destruktives Cropping).
 
 Property-Tests (fest verdrahteter LCG-Seed, ab M2): zufällige Bildanzahlen/Gewichte/Pages ⇒
 Invarianten halten.
+
+### L1.11 — Doppelseiten & Streifen über die Falz (M4)
+
+Zusätzliche, headless geprüfte Invarianten (`kernel/layout.rs`,
+`slices/layout/tests.rs`, `slices/preview/tests.rs`, `tests/layout_goldens.rs`):
+
+11. **Globale Paarung:** `spread_indices(n)` liefert `(None, 0)`, `(1,2)`,
+    `(3,4)…` — Seite 1 allein **rechts**, Paarung auch über Sektionsgrenzen
+    (`page_section_indices`). `PageLayout.page_index` ist die globale
+    1-basierte Seitenzahl; links im Spread liegt eine gerade, rechts eine
+    ungerade Seite (Gutter zeigt zur Falz).
+12. **Bild mittig über der Falz:** Für jedes `plan.spans` gilt
+    `rect.x < W < rect.right()` und `0 ≤ rect ≤ 2W × H`; `spread_index` ist ein
+    voller Spread. Die Falz liegt in der Bildmitte (`(x + right())/2 ≈ W`), die
+    Breite folgt der nativen Aspect Ratio (`rect.aspect()` ≈ Bild-AR, **kein**
+    Vollbreit-Zwang; nur Panoramen werden breiter). Jedes Foto ist genau
+    **einmal** platziert (Area **oder** Streifen). `Photo.span` überlebt den
+    `*.foto.json`-Roundtrip; alte Dateien ohne Feld laden (`#[serde(default)]`).
+13. **Kein Überlappen:** Die Areas der beiden Bild-Blätter liegen in bis zu
+    drei Regionen je Blatt — oberhalb, unterhalb **und links/rechts neben**
+    dem Bild (Nutzerbeschluss 2026-12-04; gewichtsdichte-balanciert verteilt)
+    —, alle mit `gap_mm` Abstand. In Spread-Koordinaten (rechtes Blatt:
+    `x + W`) überlappt **keine** Area das Bild-Rechteck (2D-Prüfung, nicht
+    nur y-Bereich). Der Golden-Snapshot bleibt bytegleich
+    (`skip_serializing_if` bei leerer `spans`).
 
 ## L2 — `.mcfx`-Export
 
@@ -106,6 +145,14 @@ Erzeugt eine `.mcfx` aus einem Fixture-Buch, liest sie mit `rusqlite` zurück un
 | 10 | Jeder `safecontainer:/…`-Verweis → existierende BLOB-Zeile → gültiges JPEG/PNG | SPEC-12 |
 | 11 | `cutout.scale > 0`, keine `NaN`/`Inf`, `width`/`height` > 0, `left`/`top` ≥ 0 (Crop-Viewport innerhalb des Bildes) | SPEC-11/19 |
 | 12 | `data.mcf` Snapshot == `validation/fixtures/minimal.data.mcf.xml` | — |
+
+**Streifen (M4):** Ein `SpanPlacement` wird als zusätzliche `<area>` auf den
+**geraden Carrier** des Spreads gelegt (SPEC-08), in Spread-Koordinaten ohne
+`x`-Offset. Die Checks 8–11 gelten unverändert (`left ≥ 0`, `left+width ≤
+spread_w`, `cutout.scale > 0`, `zposition` monoton, vollständiger BLOB). Der
+Test `slices/export_cewe::tests::spanning_photo_is_exported_across_the_fold`
+prüft `left < W < left+width` und fährt `verify` auf die exportierte `.mcfx`.
+Ohne Streifen bleibt der `data.mcf`-Snapshot unverändert.
 
 ### Externe Orakel (das „CEWE öffnet es" für Agenten)
 

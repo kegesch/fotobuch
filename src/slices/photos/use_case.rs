@@ -55,6 +55,7 @@ pub fn handle(
                                 px: (width, height),
                                 exif_rot,
                                 weight: crate::kernel::model::Weight::Medium,
+                                span: false,
                             });
                             added += 1;
                         }

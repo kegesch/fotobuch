@@ -18,15 +18,9 @@
     <bundlesize height="2900" width="4200" />
     <content>
       <area areatype="imagearea" id="area-img-foto1.png">
-        <position height="930.000000" left="2320.000000" rotation="0" top="100.000000" width="1780.000000" zposition="0" />
+        <position height="1900.000000" left="2320.000000" rotation="0" top="100.000000" width="1780.000000" zposition="0" />
         <image filename="safecontainer:/img-foto1.png">
-          <cutout height="167" left="0" scale="5.562500" top="36" width="320" />
-        </image>
-      </area>
-      <area areatype="imagearea" id="area-img-foto2.png">
-        <position height="930.000000" left="2320.000000" rotation="0" top="1070.000000" width="1780.000000" zposition="1" />
-        <image filename="safecontainer:/img-foto2.png">
-          <cutout height="167" left="0" scale="5.562500" top="36" width="320" />
+          <cutout height="240" left="48" scale="7.911111" top="0" width="225" />
         </image>
       </area>
     </content>
@@ -35,16 +29,22 @@
     <backgroundcolor value="#FFFFFF" />
     <bundlesize height="2900" width="4200" />
     <content>
+      <area areatype="imagearea" id="area-img-foto2.png">
+        <position height="1240.000000" left="100.000000" rotation="0" top="100.000000" width="1780.000000" zposition="0" />
+        <image filename="safecontainer:/img-foto2.png">
+          <cutout height="223" left="0" scale="5.562500" top="9" width="320" />
+        </image>
+      </area>
       <area areatype="imagearea" id="area-img-foto3.png">
-        <position height="930.000000" left="100.000000" rotation="0" top="100.000000" width="1780.000000" zposition="0" />
+        <position height="620.000000" left="100.000000" rotation="0" top="1380.000000" width="1160.000000" zposition="1" />
         <image filename="safecontainer:/img-foto3.png">
-          <cutout height="167" left="0" scale="5.562500" top="36" width="320" />
+          <cutout height="171" left="0" scale="3.625000" top="34" width="320" />
         </image>
       </area>
       <area areatype="imagearea" id="area-img-foto4.png">
-        <position height="930.000000" left="100.000000" rotation="0" top="1070.000000" width="1780.000000" zposition="1" />
+        <position height="620.000000" left="1300.000000" rotation="0" top="1380.000000" width="580.000000" zposition="2" />
         <image filename="safecontainer:/img-foto4.png">
-          <cutout height="167" left="0" scale="5.562500" top="36" width="320" />
+          <cutout height="240" left="48" scale="2.577778" top="0" width="225" />
         </image>
       </area>
     </content>

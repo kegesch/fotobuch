@@ -32,9 +32,12 @@ fn asset(mime: Option<&str>, file_name: Option<&str>) -> Asset {
 }
 
 /// Minimaler HTTP/1.1-Server: beantwortet genau `requests` Verbindungen.
+///
+/// Liest auch den Request-Body vollständig mit, damit ein POST nicht gegen
+/// eine vorzeitig geschlossene Verbindung läuft.
 fn mock_server(
     requests: usize,
-    handler: impl Fn(&str) -> (u16, Vec<u8>) + Send + 'static,
+    mut handler: impl FnMut(&str) -> (u16, Vec<u8>) + Send + 'static,
 ) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").expect("lokalen Port binden");
     let port = listener.local_addr().expect("lokale Adresse").port();
@@ -43,6 +46,7 @@ fn mock_server(
             let Ok((mut stream, _)) = listener.accept() else {
                 break;
             };
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(2)));
             let mut buffer = Vec::new();
             let mut chunk = [0_u8; 1024];
             loop {
@@ -50,7 +54,24 @@ fn mock_server(
                     Ok(0) | Err(_) => break,
                     Ok(count) => {
                         buffer.extend_from_slice(&chunk[..count]);
-                        if buffer.windows(4).any(|window| window == b"\r\n\r\n") {
+                        let Some(header_end) = buffer
+                            .windows(4)
+                            .position(|window| window == b"\r\n\r\n")
+                            .map(|index| index + 4)
+                        else {
+                            continue;
+                        };
+                        let headers = String::from_utf8_lossy(&buffer[..header_end]).into_owned();
+                        let content_length = headers
+                            .lines()
+                            .find_map(|line| {
+                                let lower = line.to_ascii_lowercase();
+                                lower
+                                    .strip_prefix("content-length:")
+                                    .and_then(|value| value.trim().parse::<usize>().ok())
+                            })
+                            .unwrap_or(0);
+                        if buffer.len() >= header_end + content_length {
                             break;
                         }
                     }
@@ -122,6 +143,11 @@ fn normalize_and_validate_base_url() {
         client::normalize_base_url("http://127.0.0.1:2283/"),
         "http://127.0.0.1:2283"
     );
+    assert_eq!(
+        client::normalize_base_url("umbrel.local:2283"),
+        "http://umbrel.local:2283"
+    );
+    assert!(client::validate_base_url("umbrel.local:2283").is_ok());
     assert!(client::validate_base_url("https://x.example").is_ok());
     assert!(client::validate_base_url("file:///etc/passwd").is_err());
     assert!(client::validate_base_url("").is_err());
@@ -301,4 +327,91 @@ fn http_client_reports_status_error() {
     };
     let error = client::list_albums(&config).expect_err("Fehler erwartet");
     assert!(matches!(error, client::ClientError::Status(401)));
+}
+
+#[test]
+fn parse_search_page_handles_nextpage_forms_and_filters_video() {
+    let numeric = r#"{"assets":{"total":2,"count":2,"items":[
+        {"id":"i1","type":"IMAGE","originalMimeType":"image/jpeg"},
+        {"id":"v1","type":"VIDEO","originalMimeType":"video/mp4"}],"nextPage":2}}"#;
+    let page = client::parse_search_page(numeric).expect("gueltiges JSON");
+    assert_eq!(page.assets.len(), 1);
+    assert_eq!(page.assets[0].id, "i1");
+    assert_eq!(page.next_page, Some(2));
+
+    let as_string = r#"{"assets":{"items":[],"nextPage":"3"}}"#;
+    assert_eq!(
+        client::parse_search_page(as_string)
+            .expect("gueltiges JSON")
+            .next_page,
+        Some(3)
+    );
+    let last = r#"{"assets":{"items":[],"nextPage":null}}"#;
+    assert_eq!(
+        client::parse_search_page(last)
+            .expect("gueltiges JSON")
+            .next_page,
+        None
+    );
+}
+
+#[test]
+fn status_403_explains_missing_permission() {
+    let message = client::ClientError::Status(403).user_message();
+    assert!(message.contains("403"));
+    assert!(message.contains("asset.download"));
+}
+
+#[test]
+fn album_assets_uses_v2_inline_response() {
+    let base = mock_server(1, |_request| {
+        (
+            200,
+            br#"{"assetCount":1,"assets":[
+                {"id":"i1","type":"IMAGE","originalMimeType":"image/jpeg","originalFileName":"a.jpg"}]}"#
+                .to_vec(),
+        )
+    });
+    let config = ImmichConfig {
+        base_url: base,
+        api_key: "test-key".to_owned(),
+    };
+    let assets = client::album_assets(&config, "album-1").expect("Inline-Assets");
+    assert_eq!(assets.len(), 1);
+    assert_eq!(assets[0].id, "i1");
+}
+
+#[test]
+fn album_assets_falls_back_to_v3_search_with_pagination() {
+    let mut post_count = 0_usize;
+    let base = mock_server(3, move |request| {
+        if request.contains("GET /api/albums/") {
+            // Immich v3: kein `assets`-Feld mehr, nur `assetCount`.
+            return (200, br#"{"assetCount":2,"assets":[]}"#.to_vec());
+        }
+        if request.contains("POST /api/search/metadata") {
+            post_count += 1;
+            if post_count == 1 {
+                return (
+                    200,
+                    br#"{"assets":{"items":[{"id":"i1","type":"IMAGE","originalMimeType":"image/jpeg"}],"nextPage":2}}"#
+                        .to_vec(),
+                );
+            }
+            return (
+                200,
+                br#"{"assets":{"items":[{"id":"i2","type":"IMAGE","originalMimeType":"image/png"}],"nextPage":null}}"#
+                    .to_vec(),
+            );
+        }
+        (404, Vec::new())
+    });
+    let config = ImmichConfig {
+        base_url: base,
+        api_key: "test-key".to_owned(),
+    };
+    let assets = client::album_assets(&config, "album-1").expect("v3-Assets");
+    assert_eq!(assets.len(), 2);
+    assert_eq!(assets[0].id, "i1");
+    assert_eq!(assets[1].id, "i2");
 }

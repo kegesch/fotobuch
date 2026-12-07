@@ -227,6 +227,13 @@ impl eframe::App for App {
                 self.selected = None;
             }
         }
+
+        // eframe geht ohne explizite Anforderung in den Wartezustand; ein
+        // Hintergrundauftrag des Immich-Slices würde sonst sein Ergebnis nie
+        // abholen (endloses Spinner). Solange ein Auftrag läuft: repainten.
+        if self.immich_ui.is_busy() {
+            ctx.request_repaint();
+        }
     }
 }
 

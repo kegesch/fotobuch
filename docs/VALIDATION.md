@@ -56,7 +56,10 @@ cargo deny check
   (`src/slices/immich/tests.rs`): **kein** Zugriff auf eine echte Immich-Instanz
   in `cargo test`. Ob ein konkretes Album in der eigenen Instanz erreichbar ist
   und die API-Key-Rechte stimmen, ist **L4 / menschliche Abnahme** und wird nie
-  als automatisiert „bestanden" gemeldet.
+  als automatisiert „bestanden" gemeldet. Am 2026-12-07 wurde zusätzlich
+  **einmalig manuell** gegen eine echte Immich-3.4.2-Instanz geprüft
+  (Albenliste, Asset-Liste über `search/metadata`, 403-Pfad); das ist ein
+  Smoke-Test, kein automatisierter Check und ersetzt L4 nicht.
 
 ## L1 — Layout & Preview
 

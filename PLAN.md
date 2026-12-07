@@ -42,6 +42,15 @@ Bild-Assets (`type == "IMAGE"`, unterstützte MIME-Typen) per
 Änderung an `Photo`, am `*.foto.json`, an EXIF/Thumbnails/DnD oder am
 `.mcfx`-Export. Details: [`AGENTS.md`](AGENTS.md) §1/§8.
 
+**Korrektur 2026-12-07 (echter Test gegen Immich 3.4.2):** v3 hat `assets`
+aus `AlbumResponseDto` entfernt ([Migrationsguide](https://immich.app/blog/v3-migration));
+die Asset-Liste kommt paginiert aus `POST /api/search/metadata` mit `albumIds`
+(Inline-Antwort bleibt v2-Fallback). Außerdem fordert die Composition Root
+während laufender Aufträge `ctx.request_repaint()` an — eframe geht sonst in
+den Wartezustand und das Worker-Ergebnis wird nie abgeholt (endloser Spinner).
+Downloads laufen mit 4 Threads und melden `n/m`-Fortschritt; HTTP 401/403
+werden als Hinweis auf fehlende API-Key-Rechte übersetzt.
+
 ---
 
 # 0. Setup & Arbeitsregeln — *vor* dem ersten Feature-Code
@@ -492,7 +501,7 @@ Dependencies werden **Slice für Slice** hinzugefügt — nie im Voraus. Vor jed
 | **M3b** | CEWE-Export | 1 Foto → `.mcfx` → Vollbuch; Preserve-and-Replace | L0 + **L2** + Oracle | ⚠️ L2 grün; Oracle `nicht verfügbar`; L3 offen ⇒ **nicht „dm-kompatibel"** |
 | **M4** | Politur | Settings (inkl. `gutter_mm`), Thumbcache, DPI-Warnungen, Undo/Redo | L0 | ✅ umgesetzt, L0 grün |
 | **M4+** | Doppelseiten & Streifen | Globale Spread-Paarung (Seite 1 rechts), einheitliche Vorschau, `Photo.span` → `LayoutPlan.spans`, Streifen-Export | L0 + L1 + L2 | ✅ umgesetzt, L0/L1/L2 grün |
-| **M5** | **Immich-Quelle** | Album live per REST öffnen, Snapshot-Cache, eigene Config-Datei, lokaler HTTP-Mock als Test | L0 | ✅ umgesetzt (Beschluss 2026-12-07) |
+| **M5** | **Immich-Quelle** | Album live per REST öffnen, Snapshot-Cache, eigene Config-Datei, v3-Suche + v2-Fallback, Repaint/Fortschritt, lokaler HTTP-Mock als Test | L0 | ✅ umgesetzt + gegen Immich 3.4.2 geprüft (Beschluss 2026-12-07) |
 
 M3a ist die direkte Konsequenz aus „Einzelblatt + nur `.mcfx`": ohne `.mcf`-Zwischenschritt und
 ohne QLayout fehlt uns jede zweite Instanz für die Seitenzuordnung — also bauen wir sie uns selbst.

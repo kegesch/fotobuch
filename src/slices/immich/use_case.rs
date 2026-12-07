@@ -5,9 +5,14 @@
 //! sind ohne Netzwerk testbar.
 
 use std::{
+    collections::VecDeque,
     fs,
     path::PathBuf,
-    sync::mpsc::{self, Receiver, Sender},
+    sync::{
+        atomic::{AtomicUsize, Ordering},
+        mpsc::{self, Receiver, Sender},
+        Mutex,
+    },
     thread,
 };
 
@@ -16,11 +21,17 @@ use super::{
     store::{self, ImmichConfig},
 };
 
+/// Parallel laufende Downloads pro Album (moderat, um die Instanz zu schonen).
+const DOWNLOAD_WORKERS: usize = 4;
+
 #[derive(Debug)]
 enum Job {
     Albums { config: ImmichConfig },
     Album { config: ImmichConfig, album: Album },
 }
+
+/// Ein Download-Auftrag: ursprünglicher Index, Asset-ID, Zielpfad.
+type DownloadItem = (usize, String, PathBuf);
 
 /// Ergebnis eines Album-Downloads (Snapshot-Verzeichnis + Zähler).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -45,6 +56,13 @@ pub enum WorkResult {
         /// Verzeichnis und Zähler.
         summary: AlbumDownload,
     },
+    /// Fortschritt eines laufenden Downloads; beendet den Auftrag **nicht**.
+    Progress {
+        /// Bisher bearbeitete Bilder.
+        done: usize,
+        /// Gesamtzahl der Bilder.
+        total: usize,
+    },
     /// Der Auftrag ist fehlgeschlagen.
     Failed(String),
 }
@@ -65,6 +83,13 @@ pub enum Outcome {
         /// Anzahl übersprungener Assets.
         skipped: usize,
     },
+}
+
+#[derive(Debug, Default)]
+struct DownloadOutcome {
+    count: usize,
+    skipped: usize,
+    first_error: Option<String>,
 }
 
 /// Serialisiert HTTP-Aufträge in genau einem Hintergrundthread.
@@ -96,7 +121,8 @@ impl ImmichLoader {
         let (results_tx, results_rx) = mpsc::channel::<WorkResult>();
         let _worker = thread::spawn(move || {
             while let Ok(job) = jobs_rx.recv() {
-                if results_tx.send(run_job(job)).is_err() {
+                let result = run_job(job, &results_tx);
+                if results_tx.send(result).is_err() {
                     break;
                 }
             }
@@ -132,11 +158,16 @@ impl ImmichLoader {
         true
     }
 
-    /// Nimmt ein fertiges Ergebnis ab (non-blocking, wie `ThumbLoader`).
+    /// Nimmt ein Ergebnis ab (non-blocking, wie `ThumbLoader`).
+    ///
+    /// `Progress` lässt `pending` bewusst **true**, damit die Buttons während
+    /// eines laufenden Downloads gesperrt bleiben.
     pub fn try_recv(&mut self) -> Option<WorkResult> {
         match self.results.try_recv() {
             Ok(result) => {
-                self.pending = false;
+                if !matches!(result, WorkResult::Progress { .. }) {
+                    self.pending = false;
+                }
                 Some(result)
             }
             Err(_) => None,
@@ -144,13 +175,13 @@ impl ImmichLoader {
     }
 }
 
-fn run_job(job: Job) -> WorkResult {
+fn run_job(job: Job, progress: &Sender<WorkResult>) -> WorkResult {
     match job {
         Job::Albums { config } => match client::list_albums(&config) {
             Ok(albums) => WorkResult::Albums(albums),
-            Err(error) => WorkResult::Failed(error.to_string()),
+            Err(error) => WorkResult::Failed(error.user_message()),
         },
-        Job::Album { config, album } => match download_album(&config, &album) {
+        Job::Album { config, album } => match download_album(&config, &album, progress) {
             Ok(summary) => WorkResult::Album {
                 name: album.name,
                 summary,
@@ -164,49 +195,120 @@ fn run_job(job: Job) -> WorkResult {
 ///
 /// Der Verzeichnisname enthält einen Hash der Asset-IDs: ein erneutes Öffnen
 /// erzeugt einen neuen Snapshot, **ohne** Pfade zu überschreiben, auf die ein
-/// bereits gespeichertes `*.foto.json` zeigt.
-fn download_album(config: &ImmichConfig, album: &Album) -> Result<AlbumDownload, String> {
-    let assets = client::album_assets(config, &album.id).map_err(|error| error.to_string())?;
+/// bereits gespeichertes `*.foto.json` zeigt. Große Alben werden mit vier
+/// Threads geladen und melden nach jedem Bild Fortschritt.
+fn download_album(
+    config: &ImmichConfig,
+    album: &Album,
+    progress: &Sender<WorkResult>,
+) -> Result<AlbumDownload, String> {
+    let assets = client::album_assets(config, &album.id).map_err(|error| error.user_message())?;
     let dir = store::cache_root()
         .join("albums")
         .join(safe_dir_name(&album.id))
         .join(snapshot_key(&assets));
     fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
 
-    let mut count = 0_usize;
+    let mut jobs: VecDeque<DownloadItem> = VecDeque::new();
     let mut skipped = 0_usize;
-    let mut first_error: Option<String> = None;
     for (index, asset) in assets.iter().enumerate() {
         let Some(extension) = client::asset_extension(asset) else {
             skipped += 1;
             continue;
         };
-        let destination = dir.join(format!(
-            "{:05}-{}.{}",
+        jobs.push_back((
             index,
-            safe_dir_name(&asset.id),
-            extension
+            asset.id.clone(),
+            dir.join(format!(
+                "{:05}-{}.{}",
+                index,
+                safe_dir_name(&asset.id),
+                extension
+            )),
         ));
-        match client::download_original(config, &asset.id, &destination) {
-            Ok(()) => count += 1,
-            Err(error) => {
-                if first_error.is_none() {
-                    first_error = Some(error.to_string());
-                }
-                // Eine unvollständige Datei darf nicht in die Ablage geraten.
-                let _ = fs::remove_file(&destination);
-                skipped += 1;
-            }
+    }
+    let total = jobs.len();
+    if total == 0 {
+        return Err(
+            "Keine unterstützten Bilder im Album (leer oder nur Videos/HEIC/RAW)".to_owned(),
+        );
+    }
+
+    let queue = Mutex::new(jobs);
+    let done = AtomicUsize::new(0);
+    let workers = DOWNLOAD_WORKERS.min(total);
+    let outcomes: Vec<DownloadOutcome> = thread::scope(|scope| {
+        let mut handles = Vec::with_capacity(workers);
+        for _ in 0..workers {
+            let config = config.clone();
+            let progress = progress.clone();
+            let queue = &queue;
+            let done = &done;
+            handles
+                .push(scope.spawn(move || download_worker(&config, queue, done, total, &progress)));
+        }
+        handles
+            .into_iter()
+            .map(|handle| {
+                handle.join().unwrap_or_else(|_| DownloadOutcome {
+                    count: 0,
+                    skipped: 0,
+                    first_error: Some("Download-Thread abgebrochen".to_owned()),
+                })
+            })
+            .collect()
+    });
+
+    let mut count = 0_usize;
+    let mut first_error: Option<String> = None;
+    for outcome in outcomes {
+        count += outcome.count;
+        skipped += outcome.skipped;
+        if first_error.is_none() {
+            first_error = outcome.first_error;
         }
     }
     if count == 0 {
-        return Err(first_error.unwrap_or_else(|| "Keine unterstützten Bilder im Album".to_owned()));
+        return Err(first_error.unwrap_or_else(|| "Kein Bild konnte geladen werden".to_owned()));
     }
     Ok(AlbumDownload {
         dir,
         count,
         skipped,
     })
+}
+
+fn download_worker(
+    config: &ImmichConfig,
+    queue: &Mutex<VecDeque<DownloadItem>>,
+    done: &AtomicUsize,
+    total: usize,
+    progress: &Sender<WorkResult>,
+) -> DownloadOutcome {
+    let mut outcome = DownloadOutcome::default();
+    loop {
+        let next = queue.lock().ok().and_then(|mut guard| guard.pop_front());
+        let Some((_index, asset_id, destination)) = next else {
+            break;
+        };
+        match client::download_original(config, &asset_id, &destination) {
+            Ok(()) => outcome.count += 1,
+            Err(error) => {
+                if outcome.first_error.is_none() {
+                    outcome.first_error = Some(error.user_message());
+                }
+                // Eine unvollständige Datei darf nicht in die Ablage geraten.
+                let _ = fs::remove_file(&destination);
+                outcome.skipped += 1;
+            }
+        }
+        let current = done.fetch_add(1, Ordering::Relaxed) + 1;
+        let _ = progress.send(WorkResult::Progress {
+            done: current,
+            total,
+        });
+    }
+    outcome
 }
 
 /// Prüft und normalisiert die Zugangsdaten vor einem Request.

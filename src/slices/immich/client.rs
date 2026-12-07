@@ -2,8 +2,13 @@
 //!
 //! Nur REST-Aufrufe gegen die dokumentierte Immich-API mit `x-api-key`
 //! (kein Immich-Code, keine Immich-Dependency — AGENTS.md §2/§8).
-//! `ureq` ist blocking und läuft im `std::thread` des Slices, ohne
+//! `ureq` ist blocking und läuft in `std::thread`s des Slices, ohne
 //! Async-Framework (AGENTS.md §3.6).
+//!
+//! **Immich v3 (verifiziert gegen 3.4.2):** `AlbumResponseDto` enthält kein
+//! `assets`-Feld mehr — siehe `https://immich.app/blog/v3-migration`. Die
+//! Asset-Liste kommt stattdessen paginiert aus `POST /api/search/metadata`
+//! mit `albumIds`. Für v2 bleibt der Inline-Pfad als Fallback erhalten.
 
 use std::{fs, io::Read, path::Path, time::Duration};
 
@@ -14,6 +19,10 @@ use super::store::ImmichConfig;
 
 /// Globales Timeout pro Anfrage: große Originale brauchen Luft.
 const TIMEOUT: Duration = Duration::from_secs(120);
+/// Seitengröße für `POST /api/search/metadata` (mit 1000 gegen 3.4.2 geprüft).
+const SEARCH_PAGE_SIZE: usize = 1000;
+/// Schutz gegen Endlosschleifen bei unerwarteten Server-Antworten.
+const SEARCH_MAX_PAGES: usize = 200;
 
 /// Ein Album in der Auswahlliste.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -58,6 +67,24 @@ pub enum ClientError {
     Json(#[from] serde_json::Error),
 }
 
+impl ClientError {
+    /// Meldung für die Statuszeile, mit Hinweis auf fehlende Key-Rechte.
+    ///
+    /// Verifiziert gegen Immich 3.4.2: `GET /api/assets/{id}/original`
+    /// antwortet mit `403 {"message":"Missing required permission: asset.download"}`,
+    /// wenn der API-Key nur `album.read` + `asset.read` hat.
+    #[must_use]
+    pub fn user_message(&self) -> String {
+        match self {
+            Self::Status(401) => "HTTP 401: API-Key ungültig oder abgelaufen".to_owned(),
+            Self::Status(403) => {
+                "HTTP 403: dem API-Key fehlt eine Berechtigung (album.read, asset.read, asset.download)".to_owned()
+            }
+            other => other.to_string(),
+        }
+    }
+}
+
 #[derive(Debug, Deserialize)]
 struct AlbumDto {
     #[serde(default)]
@@ -84,13 +111,48 @@ struct AssetDto {
     file_name: Option<String>,
 }
 
+#[derive(Debug, Deserialize)]
+struct SearchDto {
+    #[serde(default)]
+    assets: SearchAssetsDto,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct SearchAssetsDto {
+    #[serde(default)]
+    items: Vec<AssetDto>,
+    /// `nextPage` ist bei 3.4.2 eine Seitennummer, kann aber auch ein
+    /// String oder `null` sein — deshalb als `Value` lesen.
+    #[serde(default, rename = "nextPage")]
+    next_page: Option<serde_json::Value>,
+}
+
+/// Eine ausgewertete Seite von `POST /api/search/metadata`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SearchPage {
+    /// Bild-Assets dieser Seite.
+    pub assets: Vec<Asset>,
+    /// Nächste Seitennummer, falls der Server weitere Seiten meldet.
+    pub next_page: Option<usize>,
+}
+
 /// Entfernt Whitespace, abschließende Slashes und ein optionales `/api`.
+///
+/// Ohne Schema wird `http://` angenommen — selbst gehostete Instanzen
+/// (z. B. `umbrel.local:2283`) werden oft so angegeben und haben ohnehin
+/// ein selbstsigniertes Zertifikat.
 #[must_use]
 pub fn normalize_base_url(raw: &str) -> String {
-    let trimmed = raw.trim().trim_end_matches('/');
-    trimmed
+    let trimmed = raw.trim();
+    let with_scheme = if trimmed.contains("://") {
+        trimmed.to_owned()
+    } else {
+        format!("http://{trimmed}")
+    };
+    let without_slash = with_scheme.trim_end_matches('/');
+    without_slash
         .strip_suffix("/api")
-        .unwrap_or(trimmed)
+        .unwrap_or(without_slash)
         .trim_end_matches('/')
         .to_owned()
 }
@@ -200,15 +262,95 @@ fn fetch_text(config: &ImmichConfig, path: &str) -> Result<String, ClientError> 
     Ok(text)
 }
 
+fn post_text(config: &ImmichConfig, path: &str, body: &str) -> Result<String, ClientError> {
+    let base = validate_base_url(&config.base_url)?;
+    let url = format!("{base}{path}");
+    let response = agent()
+        .post(&url)
+        .header("x-api-key", config.api_key.as_str())
+        .header("Accept", "application/json")
+        .header("Content-Type", "application/json")
+        .send(body)
+        .map_err(map_http_error)?;
+    let status = response.status().as_u16();
+    if !(200..300).contains(&status) {
+        return Err(ClientError::Status(status));
+    }
+    let mut reader = response.into_body().into_reader();
+    let mut text = String::new();
+    reader.read_to_string(&mut text)?;
+    Ok(text)
+}
+
 /// `GET /api/albums` — Alben des API-Key-Besitzers.
 pub fn list_albums(config: &ImmichConfig) -> Result<Vec<Album>, ClientError> {
     parse_albums(&fetch_text(config, "/api/albums")?)
 }
 
-/// `GET /api/albums/{id}` — nur Bild-Assets (Videos werden verworfen).
+/// Assets eines Albums, über beide API-Generationen hinweg.
+///
+/// Immich <= v2 liefert `assets` inline in `GET /api/albums/{id}`.
+/// Immich v3 hat das Feld entfernt; dort wird paginiert
+/// `POST /api/search/metadata` mit `albumIds` benutzt.
 pub fn album_assets(config: &ImmichConfig, album_id: &str) -> Result<Vec<Asset>, ClientError> {
     let id = path_segment(album_id)?;
-    parse_album_assets(&fetch_text(config, &format!("/api/albums/{id}"))?)
+    let detail = fetch_text(config, &format!("/api/albums/{id}?withoutAssets=false"))?;
+    let inline = parse_album_assets(&detail)?;
+    if !inline.is_empty() {
+        return Ok(inline);
+    }
+    search_album_assets(config, id)
+}
+
+fn search_album_assets(config: &ImmichConfig, album_id: &str) -> Result<Vec<Asset>, ClientError> {
+    let mut assets = Vec::new();
+    let mut page = 1_usize;
+    for _ in 0..SEARCH_MAX_PAGES {
+        let body = serde_json::json!({
+            "albumIds": [album_id],
+            "page": page,
+            "size": SEARCH_PAGE_SIZE,
+            "type": "IMAGE",
+        });
+        let text = post_text(config, "/api/search/metadata", &body.to_string())?;
+        let parsed = parse_search_page(&text)?;
+        let got = parsed.assets.len();
+        assets.extend(parsed.assets);
+        let Some(next) = parsed.next_page else {
+            break;
+        };
+        if next <= page || got == 0 {
+            break;
+        }
+        page = next;
+    }
+    Ok(assets)
+}
+
+/// Reine Auswertung einer `search/metadata`-Seite (für Tests ohne Netzwerk).
+pub fn parse_search_page(json: &str) -> Result<SearchPage, ClientError> {
+    let dto: SearchDto = serde_json::from_str(json)?;
+    Ok(SearchPage {
+        assets: dto
+            .assets
+            .items
+            .into_iter()
+            .filter(|item| !item.id.is_empty() && item.kind.eq_ignore_ascii_case("IMAGE"))
+            .map(|item| Asset {
+                id: item.id,
+                mime: item.mime,
+                file_name: item.file_name,
+            })
+            .collect(),
+        next_page: dto.assets.next_page.as_ref().and_then(next_page_number),
+    })
+}
+
+fn next_page_number(value: &serde_json::Value) -> Option<usize> {
+    value
+        .as_u64()
+        .and_then(|number| usize::try_from(number).ok())
+        .or_else(|| value.as_str().and_then(|text| text.parse().ok()))
 }
 
 /// `GET /api/assets/{id}/original` — vollständige Bytes in eine Cache-Datei.

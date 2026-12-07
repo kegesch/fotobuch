@@ -28,6 +28,10 @@ EXIF, Thumbnails, Drag & Drop und der `.mcfx`-BLOB-Export **unverändert** (kein
 Layout-Modell, keine Bilddaten im Projekt-JSON). Zugangsdaten liegen in einer eigenen
 Config-Datei, **nie** im Buchprojekt. Es wird nur die dokumentierte REST-API benutzt —
 **kein** Immich-Code und keine Immich-Dependency (AGPL-3.0, siehe §8).
+Seit Immich **v3** kommt die Asset-Liste aus `POST /api/search/metadata`
+(`assets` wurde aus `AlbumResponseDto` entfernt); `main.rs` muss während
+laufender Worker-Aufträge `ctx.request_repaint()` anfordern, sonst bleibt
+die GUI im Wartezustand und das Ergebnis wird nie abgeholt.
 
 ## 2. Harte Verben — NIEMALS tun
 

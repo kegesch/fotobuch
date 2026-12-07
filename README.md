@@ -54,12 +54,21 @@ Details: [`docs/VALIDATION.md`](docs/VALIDATION.md).
 
 In der linken Leiste steht neben „Ordner öffnen…" der aufklappbare Bereich
 **„Immich-Album öffnen"**. Dort einmalig die Basis-URL der eigenen Instanz
-(z. B. `https://immich.example.com`, ohne `/api`) und einen API-Key mit
-`album.read`, `asset.read`, `asset.download` eintragen und speichern. Danach
-„Alben laden" → Album wählen → „Album öffnen". Die Originale werden **einmalig**
-in einen lokalen Cache geladen und erscheinen in derselben Bilder-Ablage wie ein
-lokaler Ordner; von dort per Drag & Drop in die Sektionen ziehen.
+(z. B. `http://umbrel.local:2283`, ohne `/api`; ohne Schema wird `http://`
+angenommen) und einen API-Key eintragen. Danach „Alben laden" → Album wählen →
+„Album öffnen". Die Originale werden **einmalig** in einen lokalen Cache geladen
+und erscheinen in derselben Bilder-Ablage wie ein lokaler Ordner; von dort per
+Drag & Drop in die Sektionen ziehen. Während des Ladens zeigt die Statuszeile
+`n/m Bilder geladen …`; vier Threads laden parallel.
 
+**Der API-Key braucht zwingend `album.read`, `asset.read` und
+`asset.download`.** Ohne `asset.download` antwortet Immich beim Original-Download
+mit `403 Missing required permission: asset.download` — die App zeigt das dann
+als klare Fehlermeldung an (verifiziert gegen Immich 3.4.2).
+
+- **Immich v3:** `GET /api/albums/{id}` liefert seit v3 kein `assets`-Feld mehr;
+  die App nutzt paginiert `POST /api/search/metadata` mit `albumIds` und hält
+  den Inline-Pfad für v2 als Fallback vor.
 - Zugangsdaten liegen **im Klartext** in `%APPDATA%\fotobuch\immich.json`
   (bzw. `XDG_CONFIG_HOME`), **nie** im `*.foto.json`. Die Datei ist wie ein
   Passwort zu behandeln.
@@ -67,9 +76,11 @@ lokaler Ordner; von dort per Drag & Drop in die Sektionen ziehen.
   löschen**, solange gespeicherte Projekte Pfade dorthin enthalten — das
   `*.foto.json` speichert wie bei lokalen Ordnern nur Pfade, keine Bildkopien.
 - Unterstützt werden JPEG/PNG/WebP/GIF/BMP/TIFF; Videos, HEIC und RAW werden
-  übersprungen. HTTPS nutzt den OS-Trust-Store (eigene CA möglich).
+  übersprungen. HTTPS nutzt den OS-Trust-Store: bei selbstsigniertem
+  Zertifikat `http://` verwenden oder die CA im OS installieren.
 - Proxy-Umgebungsvariablen werden ignoriert; es gibt keine dauernde
-  Synchronisation (bewusst ein Snapshot pro Öffnen).
+  Synchronisation (bewusst ein Snapshot pro Öffnen). Sehr große Alben
+  (z. B. 800+ Fotos) brauchen entsprechend lange, zeigen aber Fortschritt.
 
 ## Lizenz
 

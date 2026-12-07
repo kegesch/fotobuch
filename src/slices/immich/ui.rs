@@ -62,6 +62,13 @@ impl Default for UiState {
 }
 
 impl UiState {
+    /// true, solange ein Hintergrundauftrag läuft (die Composition Root
+    /// fordert dann Repaints an, damit Ergebnisse ankommen).
+    #[must_use]
+    pub const fn is_busy(&self) -> bool {
+        self.loader.is_pending()
+    }
+
     fn set_status(&mut self, message: impl Into<String>, is_error: bool) {
         self.status = message.into();
         self.status_is_error = is_error;
@@ -107,6 +114,9 @@ impl UiState {
                         skipped: summary.skipped,
                     });
                 }
+                WorkResult::Progress { done, total } => {
+                    self.set_status(format!("{done}/{total} Bilder geladen …"), false);
+                }
                 WorkResult::Failed(message) => {
                     self.set_status(message.clone(), true);
                     outcomes.push(Outcome::Failure(message));
@@ -125,7 +135,12 @@ pub fn ui(ui: &mut Ui, ui_state: &mut UiState) {
             ui.label("Basis-URL (Server-Root, ohne /api)");
             ui.add(
                 egui::TextEdit::singleline(&mut ui_state.config.base_url)
-                    .hint_text("https://immich.example.com"),
+                    .hint_text("http(s)://immich.example.com:2283"),
+            );
+            ui.label(
+                egui::RichText::new("Ohne Schema wird http:// angenommen.")
+                    .weak()
+                    .small(),
             );
             ui.label("API-Key (album.read, asset.read, asset.download)");
             ui.horizontal(|ui| {
@@ -146,6 +161,13 @@ pub fn ui(ui: &mut Ui, ui_state: &mut UiState) {
                 egui::RichText::new("Der API-Key liegt im Klartext in der Config-Datei.")
                     .weak()
                     .small(),
+            );
+            ui.label(
+                egui::RichText::new(
+                    "Bei selbstsigniertem Zertifikat http:// nutzen oder die CA im OS-Trust-Store installieren.",
+                )
+                .weak()
+                .small(),
             );
             ui.separator();
 

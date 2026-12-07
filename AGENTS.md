@@ -28,6 +28,18 @@ nur `.mcfx`, egui, neue App (MIT/Apache-2.0).
   Das Rahmen-Rechteck darf deshalb vom nativen Bild-Seitenverhältnis abweichen; der
   sichtbare Ausschnitt behält das Rahmen-Verhältnis (keine Verzerrung).
   *(Geändert 2026-12-02 nach ausdrücklicher Nutzer-Freigabe; zuvor „kein Cropping".)*
+- ❌ **Kein Orientierungswechsel und kein extremer Crop** (Beschluss 2026-12-06,
+  ausdrückliche Nutzer-Freigabe). `kernel::layout::frame_aspect_bounds` ist die
+  **einzige Quelle der Wahrheit**: ein Hochkantbild (`a < 1`) bekommt **nie** einen
+  Querformat-Rahmen (`w/h ≤ 1`), ein Querformatbild (`a > 1`) **nie** einen
+  Hochkant-Rahmen (`w/h ≥ 1`); `1.0` (quadratisch) ist die Grenze. Zusätzlich
+  `a/1.5 ≤ w/h ≤ a·1.5` — ein Rahmen wird höchstens 1,5× flacher bzw. höher als
+  das Original, damit keine „sehr flachen", unbrauchbaren Streifen entstehen.
+  Damit ist die ältere Aussage „Rahmen-Rechteck darf beliebig vom nativen
+  Seitenverhältnis abweichen" **aufgehoben**. Der `<cutout>` bleibt
+  nicht-destruktiv und verschiebbar; `Weight` wirkt als Flächenschlüssel nur noch
+  **weich** innerhalb dieser Grenzen (ersetzt die strikte „Fläche ∝ Gewicht,
+  unabhängig vom Seitenverhältnis" von 2026-12-03). Siehe `docs/VALIDATION.md` L1.14.
 - ❌ Keine Texte, Überschriften, Hintergründe, Cliparts, Rahmen, Schatten, Masken,
   TextArt oder alternative Layout-Modi.
 - ❌ Kein `.mcf` / `.xmcf`-Legacy-Export, kein PDF-Export, keine QLayout-Interop.
@@ -67,7 +79,7 @@ src/slices/<name>/ ui.rs · use_case.rs · store.rs · mod.rs · tests/
 - **Domain rechnet in mm (`f64`)**. Die Umrechnung `× 10` in 0,1-mm-CEWE-Einheiten passiert
   **ausschließlich** in `slices/export_cewe/page_mapper.rs`.
 - Float-Vergleiche immer mit ε (`clippy::float_cmp = warn`).
-- `Weight`-Ratios: `Large 5.0 / Medium 3.0 / Small 1.0 / Tiny 0.5`, konfigurierbar in `Settings`.
+- `Weight`-Ratios: `Large 5.0 / Medium 3.0 / Small 1.0 / Tiny 0.5`, konfigurierbar in `Settings`. Sie wirken als **weicher** Flächenschlüssel, gedeckelt durch `frame_aspect_bounds` (Beschluss 2026-12-06).
 - `gutter_mm` (Innenrand zur Falz) ist ein eigener Wert, nicht identisch mit `margin_mm`.
 - **Doppelseiten (SPEC-08):** `kernel::layout::spread_indices` ist die einzige Quelle der Wahrheit
   für die Paarung. **Seite 1 ist eine einzelne rechte Seite**, danach `(2,3), (4,5), …`; die
@@ -75,8 +87,13 @@ src/slices/<name>/ ui.rs · use_case.rs · store.rs · mod.rs · tests/
   ist die globale 1-basierte Seitenzahl — Gutter-Seite und Export-Carrier folgen daraus, nie
   eine sektions-lokale Zählung. Ein `Photo.span`-Bild liegt in Spread-Koordinaten
   (`0 … 2·page_width_mm`), **auf der Falz zentriert** mit Breite aus der nativen Aspect Ratio
-  (kein Vollbreit-Zwang) und geht über die Falz bei `page_width_mm`. Die übrigen Fotos der
-  beiden Blätter füllen den Platz **rundherum** — auch links/rechts daneben, kein Weißraum.
+  (kein Vollbreit-Zwang) und geht über die Falz bei `page_width_mm`. **Seine Höhe wächst adaptiv**,
+  wenn auf dem Spread wenige Restbilder sind (bis zur vollen Nutzhöhe, Beschluss 2026-12-06):
+  keine langen weißen Streifen oben/unten mehr. Die übrigen Fotos liegen in Regionen **rund um**
+  das Bild — aber nicht mehr in breit-flachen Vollbreit-Streifen (die ein Hochkantbild zum
+  Querstreifen machten), sondern in einem äußeren Streifen über die volle Nutzhöhe plus kurzen
+  Streifen ober-/unterhalb nur im x-Bereich des Bildes. Alle Rahmen halten
+  `frame_aspect_bounds` ein.
 - Jede reverse-engineerte Format-Annahme bekommt `// SPEC-07: …` mit Verweis auf
   `docs/MCFX_SPEC.md`. Ohne SPEC-Kommentar keine Format-Logik.
 - Rust stable, Edition 2021, MSRV 1.85.0. Formatierung via `cargo fmt` (Unix-LF, siehe

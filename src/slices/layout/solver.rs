@@ -1,46 +1,46 @@
 //! Pure Layout-Engine ohne IO: Stufe A = DP-Pagination, Stufe B = bündiges
 //! Zeilen-Layout („Justified Rows", ein Zeilen-major-Slicing-Tree).
 //!
-//! **Priorität (Beschluss 2026-12-03):** Das `Weight` ist der **primäre
-//! Flächenschlüssel**. **Pro Einzelblatt** erhält jeder Rahmen — unabhängig
-//! von seiner Position und vom nativen Seitenverhältnis — eine Fläche
-//! proportional zu `Settings.ratios` (Groß ≈ 5× Klein). Die Reihenfolge der
-//! Fotos wirkt nur noch **weich**: als grobe Seitenzuordnung (zusammenhängende
-//! Blöcke in Stufe A) und als Tie-Break innerhalb gleicher Gewichte (stabile
-//! Sortierung in Stufe B). Ein Bild weit nach hinten schieben ⇒ andere Seite
-//! der Sektion; feines Verschieben innerhalb einer Seite ändert die Größe nicht.
-//! (Ein Blatt mit nur einem Foto füllt es vollständig — L1.10 —, unabhängig
-//! vom Gewicht; die Proportionalität gilt innerhalb einer Seite, nicht über
-//! Seiten hinweg. Stufe A balanciert die Gewichtssummen, damit gleich schwere
-//! Fotos auf verschiedenen Seiten ähnlich groß werden.)
+//! **Orientierung ist hart (Beschluss 2026-12-06):** `frame_aspect_bounds`
+//! (kernel/layout.rs) begrenzt das Rahmen-Seitenverhältnis `f = w/h`. Ein
+//! Hochkantbild wird **nie** in einen Querformat-Rahmen gezwungen und umgekehrt
+//! — `1.0` (quadratisch) ist die Grenze zur anderen Orientierung. Zusätzlich
+//! gilt `a/1.5 ≤ f ≤ a·1.5` auf **beiden** Seiten (Kappe korrigiert
+//! 2026-12-06): der Rahmen darf höchstens 1,5× flacher bzw. höher als das
+//! Original werden, damit nichts „sehr flach" wird. Damit bleibt für jedes
+//! Bild mindestens `2/3` sichtbar. Der zentrierte, nicht-destruktive
+//! `<cutout>`-Viewport (SPEC-11/19)
+//! bleibt bestehen; „kein Strecken" und „vollständige BLOB-Zeile" (AGENTS.md
+//! §2) sind unverändert gültig.
 //!
-//! Stufe B zerlegt die Nutzfläche in **Zeilen**. Die Höhe einer Zeile ist
-//! proportional zur **Gewichtssumme** ihrer Fotos, die Breite eines Rahmens
-//! innerhalb der Zeile proportional zu seinem **einzelnen** Gewicht. Damit
-//! gilt für die Rahmenfläche `A_i = W_zeile · H_verfügbar · w_i / Σw` — also
-//! proportional zum Gewicht, bis auf den kleinen Lückenanteil `W_zeile`.
-//! Jede Zeile füllt die nutzbare Breite exakt, alle ihre Rahmen teilen Höhe
-//! und Ober-/Unterkante, zwischen Fotos und Zeilen liegt exakt `gap_mm`.
-//! Weicht das Rahmen-Verhältnis vom Bild ab, setzt `cover_crop_uv`
-//! (SPEC-11/19) einen zentrierten, **nicht-destruktiven** `<cutout>`-Viewport:
-//! kein Strecken, keine einseitige weiße Restbreite, Bilddaten vollständig
-//! (AGENTS.md §2).
+//! **Gewicht bleibt sichtbar (Beschluss 2026-12-06):** `Weight` ist der primäre
+//! Flächenschlüssel — Zeilenhöhen und Rahmenbreiten folgen den Gewichten — und
+//! wird von den AR-Grenzen nur **gedeckelt**, nicht lahmgelegt. Die frühere
+//! strikte Proportionalität „Fläche ∝ Gewicht, unabhängig vom nativen
+//! Seitenverhältnis" (2026-12-03) ist damit abgelöst: sie erzwang genau die
+//! flachen, invertierten Rahmen aus dem Nutzerbefund vom 2026-12-06.
 //!
-//! Welche Fotos eine Zeile teilen, entscheidet eine DP über die Zeilenanzahl:
-//! minimiert wird die Abweichung des Rahmen-Seitenverhältnisses vom nativen
-//! Bildverhältnis (möglichst wenig Crop), bei Mindestbreite `min_slot_mm`
-//! pro Rahmen. Das gruppiert ähnliche Größen, ohne die Flächenzuordnung
-//! anzutasten. Deterministisch, kein GA/RNG.
+//! Stufe B zerlegt die Nutzfläche in **Zeilen**. Jede Zeile hat eine gemeinsame
+//! Höhe `h`; die Breiten `w_i` füllen die nutzbare Breite exakt und sind
+//! gewichtsproportional, aber auf `[h·lo_i, h·hi_i]` begrenzt (Wasserfüllung
+//! über einen gemeinsamen Skalierungsfaktor λ). Die Zeilenhöhen werden per
+//! Bisektion so bestimmt, dass sie die nutzbare Höhe möglichst exakt füllen,
+//! ohne die AR-Grenzen zu verletzen. Welche Fotos eine Zeile teilen, entscheidet
+//! eine **vollständige Enumeration** aller Zeilen-Partitionen (≤ 128 Fälle bei
+//! ≤ 8 Fotos): bewertet werden Crop-Abweichung, Abweichung vom Gewicht,
+//! Weißanteil und Höhenabweichung — jeweils auf den endgültigen Höhen.
+//! Deterministisch, kein GA/RNG.
 //!
 //! Stufe A verteilt die geordneten Fotos als zusammenhängende Blöcke auf die
 //! Einzelblätter und balanciert dabei die **Gewichtssumme** (nicht die
 //! Fotoanzahl): ein „Groß"-Foto braucht mehr Flächenbudget als ein „Klein".
-//! Der tatsächliche Füllgrad (identisch zu Stufe B berechnet) bleibt als
-//! Kostenterm erhalten; leere Seiten werden zusätzlich bestraft.
 
 use crate::kernel::{
-    layout::{spread_indices, LayoutPlan, PageLayout, PlacedPhoto, Rect, SpanPlacement},
-    model::{Book, Photo, PhotoId, Section, Settings},
+    layout::{
+        frame_aspect_bounds, spread_indices, LayoutPlan, PageLayout, PlacedPhoto, Rect,
+        SpanPlacement,
+    },
+    model::{Book, Photo, PhotoId, Section, SectionId, Settings},
 };
 
 /// Maximal akzeptable Anzahl Fotos pro Einzelblatt (PLAN.md Kapitel 3).
@@ -48,21 +48,32 @@ pub const MAX_PHOTOS_PER_PAGE: usize = 8;
 
 const INF: f64 = f64::MAX / 4.0;
 const EPS: f64 = 1e-9;
-/// Gewicht des Weißanteils in den Gesamtkosten einer Zeilenanzahl. Bewusst
-/// klein: die Crop-Balance bestimmt die Partition, der Füllgrad entscheidet
-/// nur nahezu gleich gute Partitionen zugunsten weniger Lücken.
+/// Gewicht des Weißanteils in den Gesamtkosten einer Zeilenanzahl.
 const WHITE_LOSS_WEIGHT: f64 = 0.05;
 /// Zusatzstrafe für eine leere Seite (zusätzlich zu deren Weißfläche).
 const EMPTY_PENALTY: f64 = 0.5;
-/// Gewicht der Gewichtssummen-Balance in der Seiten-DP. Dies ist der
-/// **Hauptterm** von Stufe A (Beschluss 2026-12-03): Größe vor Reihenfolge.
+/// Gewicht der Gewichtssummen-Balance in der Seiten-DP (Hauptterm Stufe A).
 const BALANCE_WEIGHT: f64 = 1.0;
+/// Gewicht der Abweichung der Rahmenbreite von der gewichtsproportionalen
+/// Breite. Hält das `Weight` innerhalb der harten AR-Grenzen sichtbar.
+const WEIGHT_LOSS_WEIGHT: f64 = 1.0;
+/// Gewicht der Abweichung der **Zeilenhöhen** von ihrer gewichts-
+/// proportionalen Zielhöhe. Ohne diesen Term kann eine AR-geklemmte Zeile
+/// den gesamten Rest der Nutzhöhe in eine Zeile mit nur einem „Sehr klein"-
+/// Foto schieben (Nutzerbefund 2026-12-06: Gewicht muss sichtbar bleiben).
+const HEIGHT_LOSS_WEIGHT: f64 = 1.0;
+/// Iterationen der λ-Bisektion (Wasserfüllung für Breiten und Zeilenhöhen).
+const BISECTION_STEPS: usize = 80;
 
-/// Geometrie einer Seite: native Seitenverhältnisse, Gewichte, Lückenmaß.
+/// Geometrie einer Seite: native Seitenverhältnisse, AR-Grenzen, Gewichte.
 struct Geometry {
-    /// Native Bild-Seitenverhältnisse (nur für die Crop-Kosten, nicht für
-    /// die Flächenaufteilung — die folgt ausschließlich den Gewichten).
+    /// Native Bild-Seitenverhältnisse (Breite / Höhe).
     aspects: Vec<f64>,
+    /// Erlaubtes Rahmen-Verhältnis `lo ≤ w/h ≤ hi` aus
+    /// `frame_aspect_bounds` (Beschluss 2026-12-06): kein
+    /// Orientierungswechsel, Crop höchstens 1,5× über das native Maß.
+    lo: Vec<f64>,
+    hi: Vec<f64>,
     /// `weights[i]` = konfigurierte Flächen-Ratio des i-ten Fotos.
     weights: Vec<f64>,
     /// `prefix_weight[i]` = Summe der Gewichte von `0..i`.
@@ -75,17 +86,25 @@ struct Geometry {
 impl Geometry {
     fn new(photos: &[Photo], settings: &Settings) -> Self {
         let mut aspects = Vec::with_capacity(photos.len());
+        let mut lo = Vec::with_capacity(photos.len());
+        let mut hi = Vec::with_capacity(photos.len());
         let mut weights = Vec::with_capacity(photos.len());
         let mut prefix_weight = Vec::with_capacity(photos.len() + 1);
         prefix_weight.push(0.0);
         let mut sum = 0.0;
         for photo in photos {
             let aspect = photo.aspect_ratio();
-            aspects.push(if aspect.is_finite() && aspect > EPS {
+            let aspect = if aspect.is_finite() && aspect > EPS {
                 aspect
             } else {
                 1.0
-            });
+            };
+            aspects.push(aspect);
+            // SPEC-11/19 + Beschluss 2026-12-06: kein Orientierungswechsel,
+            // Crop höchstens 1,5x über das native Seitenverhaeltnis.
+            let (lower, upper) = frame_aspect_bounds(aspect);
+            lo.push(lower);
+            hi.push(upper);
             let weight = photo.weight.ratio(settings).max(0.01);
             weights.push(weight);
             sum += weight;
@@ -93,6 +112,8 @@ impl Geometry {
         }
         Self {
             aspects,
+            lo,
+            hi,
             weights,
             prefix_weight,
             total_weight: sum,
@@ -104,6 +125,17 @@ impl Geometry {
     fn sum_weight(&self, start: usize, end: usize) -> f64 {
         self.prefix_weight[end] - self.prefix_weight[start]
     }
+
+    /// Summe der unteren / oberen Breiten-Grenzen einer Zeile (pro mm Höhe).
+    fn sum_bounds(&self, row: Row) -> (f64, f64) {
+        let mut sum_lo = 0.0;
+        let mut sum_hi = 0.0;
+        for index in row.start..row.end {
+            sum_lo += self.lo[index];
+            sum_hi += self.hi[index];
+        }
+        (sum_lo, sum_hi)
+    }
 }
 
 /// Eine Zeile: zusammenhängender Bereich der (gewichts-sortierten) Fotos.
@@ -113,17 +145,15 @@ struct Row {
     end: usize,
 }
 
-/// Nutzbare Breite einer Zeile nach Abzug der inneren Lücken.
-fn row_width(geo: &Geometry, usable: Rect, row: Row) -> f64 {
-    let count = row.end - row.start;
-    usable.w - geo.gap * (count.saturating_sub(1) as f64)
+impl Row {
+    const fn count(self) -> usize {
+        self.end - self.start
+    }
 }
 
-/// Höhe einer Zeile: proportional zur **Gewichtssumme** der Zeile. Die
-/// Summe aller Zeilenhöhen ist exakt `available_height`.
-fn row_height(geo: &Geometry, available_height: f64, row: Row) -> f64 {
-    let sum = geo.sum_weight(row.start, row.end);
-    available_height * sum / geo.total_weight.max(EPS)
+/// Nutzbare Breite einer Zeile nach Abzug der inneren Lücken.
+fn row_net_width(geo: &Geometry, usable: Rect, row: Row) -> f64 {
+    usable.w - geo.gap * (row.count().saturating_sub(1) as f64)
 }
 
 /// Verfügbare Höhe nach Abzug der Lücken zwischen den Zeilen.
@@ -131,186 +161,339 @@ fn available_height(geo: &Geometry, usable: Rect, rows: usize) -> f64 {
     usable.h - geo.gap * (rows.saturating_sub(1) as f64)
 }
 
-/// Kosten einer Zeile: quadratische Abweichung des Rahmen-Seitenverhältnisses
-/// vom nativen Bildverhältnis (logarithmisch ⇒ zu breit / zu schmal wirken
-/// symmetrisch). `None` ⇒ Zeile unzulässig, weil ein Rahmen schmaler als
-/// `min_slot_mm` würde (AGENTS.md §8: „Sehr klein" darf ~2 cm klein werden,
-/// aber kein Unsinn). Die Summe über alle Zeilen ist unabhängig von der
-/// Zeilenanzahl, weil jedes Foto genau einen Beitrag liefert.
-fn row_cost(geo: &Geometry, usable: Rect, height: f64, row: Row, min_slot: f64) -> Option<f64> {
-    let count = row.end - row.start;
-    if count == 0 || count > MAX_PHOTOS_PER_PAGE {
+/// Zielhöhe einer Zeile: proportional zur **Gewichtssumme** der Zeile
+/// (weicher Flächenschlüssel, Beschluss 2026-12-06).
+fn target_height(geo: &Geometry, height: f64, row: Row) -> f64 {
+    height * geo.sum_weight(row.start, row.end) / geo.total_weight.max(EPS)
+}
+
+/// Zulässiger Höhenbereich einer Zeile: aus `Σ(h·lo_i) ≤ W ≤ Σ(h·hi_i)` folgt
+/// `W/Σhi ≤ h ≤ W/Σlo`. Nur innerhalb dieses Bereichs lassen sich alle Rahmen
+/// AR-konform platzieren **und** die Breite exakt füllen.
+fn height_bounds(geo: &Geometry, usable: Rect, row: Row) -> (f64, f64) {
+    let width = row_net_width(geo, usable, row);
+    let (sum_lo, sum_hi) = geo.sum_bounds(row);
+    (width / sum_hi.max(EPS), width / sum_lo.max(EPS))
+}
+
+/// Breiten einer Zeile: gewichtsproportional (`t_i = W·w_i/Σw`), aber hart auf
+/// `[h·lo_i, h·hi_i]` begrenzt. Wasserfüllung über einen gemeinsamen λ, damit
+/// `Σw = W` exakt gilt und die Gewichtsverhältnisse so weit wie möglich
+/// erhalten bleiben. `None` ⇒ Zeile bei dieser Höhe unzulässig (auch wegen
+/// `min_slot_mm`).
+fn allocate_widths(
+    geo: &Geometry,
+    row: Row,
+    width: f64,
+    height: f64,
+    min_slot: f64,
+) -> Option<Vec<f64>> {
+    let count = row.count();
+    if count == 0 || count > MAX_PHOTOS_PER_PAGE || width <= EPS || height <= EPS {
         return None;
     }
-    let width = row_width(geo, usable, row);
-    let sum = geo.sum_weight(row.start, row.end);
-    let row_h = row_height(geo, height, row);
-    if width <= EPS || sum <= EPS || row_h <= EPS {
-        return None;
+    let lows: Vec<f64> = (row.start..row.end)
+        .map(|index| geo.lo[index] * height)
+        .collect();
+    let highs: Vec<f64> = (row.start..row.end)
+        .map(|index| geo.hi[index] * height)
+        .collect();
+    let sum_low: f64 = lows.iter().sum();
+    let sum_high: f64 = highs.iter().sum();
+    // Bei einer zu niedrigen Zeile (Fallback) ist die volle Breite nicht
+    // AR-konform füllbar: dann die größte noch zulässige Breite belegen und
+    // den Rest weiß lassen, statt die Grenze zu verletzen. In
+    // `evaluate_partition` liegt `width` durch `h ∈ [L, U]` immer in der
+    // Spanne — die Klemme ist dort wirkungslos.
+    let width = width.clamp(sum_low, sum_high);
+    let sum_weight = geo.sum_weight(row.start, row.end).max(EPS);
+    let targets: Vec<f64> = (row.start..row.end)
+        .map(|index| width * geo.weights[index] / sum_weight)
+        .collect();
+
+    let total_at = |lambda: f64| -> f64 {
+        (0..count)
+            .map(|k| (lambda * targets[k]).clamp(lows[k], highs[k]))
+            .sum()
+    };
+    // `total_at` ist monoton wachsend von `sum_low` bis `sum_high`.
+    let mut lower = 0.0_f64;
+    let mut upper = 1.0_f64;
+    while total_at(upper) < width && upper < 1.0e12 {
+        upper *= 2.0;
     }
-    let mut cost = 0.0;
-    for index in row.start..row.end {
-        let frame_width = width * geo.weights[index] / sum;
-        if frame_width < min_slot {
-            return None;
+    for _ in 0..BISECTION_STEPS {
+        let mid = f64::midpoint(lower, upper);
+        if total_at(mid) < width {
+            lower = mid;
+        } else {
+            upper = mid;
         }
-        let frame_aspect = frame_width / row_h;
-        let deviation = (frame_aspect / geo.aspects[index]).ln();
-        cost += deviation * deviation;
     }
-    Some(cost)
+    let lambda = f64::midpoint(lower, upper);
+    let mut widths: Vec<f64> = (0..count)
+        .map(|k| (lambda * targets[k]).clamp(lows[k], highs[k]))
+        .collect();
+    // Rundungsrest auf den größten noch nicht festgeklemmten Rahmen legen.
+    let residual = width - widths.iter().sum::<f64>();
+    if residual.abs() > EPS {
+        if let Some(k) = (0..count)
+            .filter(|&k| widths[k] > lows[k] + EPS && widths[k] < highs[k] - EPS)
+            .max_by(|&a, &b| widths[a].total_cmp(&widths[b]))
+        {
+            widths[k] = (widths[k] + residual).clamp(lows[k], highs[k]);
+        }
+    }
+    if widths.iter().any(|&w| w < min_slot - EPS || w <= EPS) {
+        return None;
+    }
+    Some(widths)
 }
 
-/// Belegte **Rahmen**-Fläche einer Partition: jede Zeile füllt ihre Breite
-/// `W_zeile` vollständig, alle ihre Rahmen haben Höhe `row_height`.
-fn covered_area(geo: &Geometry, usable: Rect, rows: &[Row], height: f64) -> f64 {
-    rows.iter()
-        .map(|row| row_width(geo, usable, *row) * row_height(geo, height, *row))
-        .sum()
+/// Kosten einer Zeile bei gegebener Höhe und den bereits wassergefüllten
+/// Breiten: quadratische Crop-Abweichung vom nativen Verhältnis plus
+/// quadratische Abweichung der Breite vom gewichtsproportionalen Soll
+/// (`t_i`). Die AR-Grenzen selbst sind hart und werden von
+/// `allocate_widths` durchgesetzt.
+fn row_cost(geo: &Geometry, row: Row, width: f64, height: f64, widths: &[f64]) -> f64 {
+    let sum_weight = geo.sum_weight(row.start, row.end).max(EPS);
+    let mut cost = 0.0;
+    for (k, index) in (row.start..row.end).enumerate() {
+        let frame_aspect = widths[k] / height;
+        let crop_deviation = (frame_aspect / geo.aspects[index]).ln();
+        cost += crop_deviation * crop_deviation;
+        let ideal = width * geo.weights[index] / sum_weight;
+        let weight_deviation = (widths[k] / ideal.max(EPS)).ln();
+        cost += WEIGHT_LOSS_WEIGHT * weight_deviation * weight_deviation;
+    }
+    cost
 }
 
-/// Beste Einteilung in genau `rows` Zeilen bei gegebener Mindestbreite.
-/// Gesamtkosten = Crop-Balance (normiert auf die Fotoanzahl) + Weißanteil.
-fn best_partition(
+/// Alle zusammenhängenden Zerlegungen von `n` Fotos in genau `rows` Zeilen.
+/// Bei max. `MAX_PHOTOS_PER_PAGE` Fotos sind das höchstens `2^7 = 128` Fälle —
+/// vollständig enumerierbar, deterministisch, und (anders als eine lokale DP)
+/// wird **jede** Partition auf ihre globale Machbarkeit geprüft.
+fn partitions(n: usize, rows: usize) -> Vec<Vec<Row>> {
+    fn walk(
+        start: usize,
+        n: usize,
+        remaining: usize,
+        current: &mut Vec<Row>,
+        out: &mut Vec<Vec<Row>>,
+    ) {
+        if remaining == 1 {
+            if start < n {
+                current.push(Row { start, end: n });
+                out.push(current.clone());
+                current.pop();
+            }
+            return;
+        }
+        // Genug Fotos für die verbleibenden Zeilen übrig lassen.
+        for end in start + 1..=n - (remaining - 1) {
+            current.push(Row { start, end });
+            walk(end, n, remaining - 1, current, out);
+            current.pop();
+        }
+    }
+    let mut out = Vec::new();
+    if rows > 0 && rows <= n {
+        walk(0, n, rows, &mut Vec::new(), &mut out);
+    }
+    out
+}
+
+/// Vollständig gelöste Zeilen-Einteilung: Höhen, Breiten, Gesamtkosten.
+struct RowSolution {
+    rows: Vec<Row>,
+    heights: Vec<f64>,
+    widths: Vec<Vec<f64>>,
+    score: f64,
+}
+
+/// Bewertet **eine** Partition vollständig: Zeilenhöhen per Wasserfüllung
+/// (`Σ clamp(ziel_r + λ, L_r, U_r) = S`, `S = clamp(H, ΣL, ΣU)`), dann Breiten,
+/// Crop-/Gewichtskosten auf den **endgültigen** Höhen, Weißanteil und
+/// Höhenabweichung. `None` ⇒ Partition verletzt die AR-Grenzen.
+/// Ein `H > ΣU` lässt einen weißen Reststreifen am unteren Rand.
+fn evaluate_partition(
     geo: &Geometry,
     usable: Rect,
-    rows: usize,
+    partition: &[Row],
     min_slot: f64,
-) -> Option<(f64, Vec<Row>)> {
+) -> Option<RowSolution> {
     let count = geo.weights.len();
-    if rows == 0 || rows > count {
-        return None;
-    }
+    let rows = partition.len();
     let height = available_height(geo, usable, rows);
-    if height <= EPS {
+    if height <= EPS
+        || partition
+            .iter()
+            .any(|row| row.count() == 0 || row.count() > MAX_PHOTOS_PER_PAGE)
+    {
         return None;
     }
-
-    let mut costs = vec![vec![INF; count + 1]; rows + 1];
-    let mut choice = vec![vec![0_usize; count + 1]; rows + 1];
-    costs[0][0] = 0.0;
-    for row_index in 1..=rows {
-        let (before, after) = costs.split_at_mut(row_index);
-        let previous = &before[row_index - 1];
-        let current = &mut after[0];
-        for end in 1..=count {
-            // Genug Fotos für die verbleibenden Zeilen übrig lassen.
-            if count - end < rows - row_index {
-                continue;
-            }
-            let mut best = INF;
-            let mut best_start = 0;
-            for (start, &previous_cost) in previous.iter().enumerate().take(end) {
-                if previous_cost >= INF {
-                    continue;
-                }
-                if let Some(cost) = row_cost(geo, usable, height, Row { start, end }, min_slot) {
-                    let candidate = previous_cost + cost;
-                    if candidate < best {
-                        best = candidate;
-                        best_start = start;
-                    }
-                }
-            }
-            current[end] = best;
-            choice[row_index][end] = best_start;
+    let mut targets = Vec::with_capacity(rows);
+    let mut lowers = Vec::with_capacity(rows);
+    let mut uppers = Vec::with_capacity(rows);
+    for &row in partition {
+        let (lower, upper) = height_bounds(geo, usable, row);
+        lowers.push(lower);
+        uppers.push(upper);
+        targets.push(target_height(geo, height, row));
+    }
+    let sum_lower: f64 = lowers.iter().sum();
+    let sum_upper: f64 = uppers.iter().sum();
+    if height < sum_lower - EPS {
+        // Zeilen ließen sich nur mit AR-Verletzung stauchen ⇒ verwerfen.
+        return None;
+    }
+    let target_sum = height.min(sum_upper);
+    let sum_at = |lambda: f64| -> f64 {
+        (0..rows)
+            .map(|r| (targets[r] + lambda).clamp(lowers[r], uppers[r]))
+            .sum()
+    };
+    let mut lower = -height - sum_upper - 1.0;
+    let mut upper = height + sum_upper + 1.0;
+    for _ in 0..BISECTION_STEPS {
+        let mid = f64::midpoint(lower, upper);
+        if sum_at(mid) < target_sum {
+            lower = mid;
+        } else {
+            upper = mid;
         }
     }
-    if costs[rows][count] >= INF {
-        return None;
-    }
+    let lambda = f64::midpoint(lower, upper);
+    let heights: Vec<f64> = (0..rows)
+        .map(|r| (targets[r] + lambda).clamp(lowers[r], uppers[r]))
+        .collect();
 
-    let mut partition = Vec::with_capacity(rows);
-    let mut end = count;
-    for row_index in (1..=rows).rev() {
-        let start = choice[row_index][end];
-        partition.push(Row { start, end });
-        end = start;
+    let mut widths = Vec::with_capacity(rows);
+    let mut local_cost = 0.0;
+    for (r, &row) in partition.iter().enumerate() {
+        let width = row_net_width(geo, usable, row);
+        let allocated = allocate_widths(geo, row, width, heights[r], min_slot)?;
+        local_cost += row_cost(geo, row, width, heights[r], &allocated);
+        widths.push(allocated);
     }
-    partition.reverse();
-
-    let fill =
-        (covered_area(geo, usable, &partition, height) / usable.area().max(EPS)).clamp(0.0, 1.0);
-    Some((
-        costs[rows][count] / (count as f64) + WHITE_LOSS_WEIGHT * (1.0 - fill),
-        partition,
-    ))
+    let covered: f64 = (0..rows)
+        .map(|r| row_net_width(geo, usable, partition[r]) * heights[r])
+        .sum();
+    let fill = (covered / usable.area().max(EPS)).clamp(0.0, 1.0);
+    let height_deviation = (0..rows)
+        .map(|r| {
+            let deviation = (heights[r] / targets[r].max(EPS)).ln();
+            deviation * deviation
+        })
+        .sum::<f64>()
+        / (rows as f64).max(1.0);
+    let score = local_cost / (count.max(1) as f64)
+        + WHITE_LOSS_WEIGHT * (1.0 - fill)
+        + HEIGHT_LOSS_WEIGHT * height_deviation;
+    Some(RowSolution {
+        rows: partition.to_vec(),
+        heights,
+        widths,
+        score,
+    })
 }
 
-/// Wählt die Zeilenanzahl mit den geringsten Gesamtkosten. Bei Gleichstand
-/// gewinnt die kleinere Zeilenanzahl (deterministisch, kein RNG).
-fn best_over_row_counts(geo: &Geometry, usable: Rect, min_slot: f64) -> Option<Vec<Row>> {
+/// Wählt unter **allen** Zeilenanzahlen und Partitionen die geringsten
+/// Gesamtkosten. Bei Gleichstand gewinnt die erste (kleinere Zeilenanzahl,
+/// früheste Schnitte) — deterministisch, kein RNG.
+fn best_over_row_counts(geo: &Geometry, usable: Rect, min_slot: f64) -> Option<RowSolution> {
     let count = geo.weights.len();
-    let mut best: Option<(f64, Vec<Row>)> = None;
+    let mut best: Option<RowSolution> = None;
     for rows in 1..=count {
-        if let Some((cost, partition)) = best_partition(geo, usable, rows, min_slot) {
-            if best
-                .as_ref()
-                .is_none_or(|(best_cost, _)| cost < *best_cost - EPS)
-            {
-                best = Some((cost, partition));
+        for partition in partitions(count, rows) {
+            if let Some(solution) = evaluate_partition(geo, usable, &partition, min_slot) {
+                if best
+                    .as_ref()
+                    .is_none_or(|current| solution.score < current.score - EPS)
+                {
+                    best = Some(solution);
+                }
             }
         }
     }
-    best.map(|(_, partition)| partition)
+    best
+}
+
+/// Immer machbarer Fallback: **eine** Zeile, Höhe auf das AR-Maximum
+/// geklemmt, Breiten wassergefüllt. Eine Zeile erfüllt `ΣL ≤ H` immer, weil
+/// `Σhi ≥ Fotoanzahl` und damit `L ≤ W/Fotoanzahl < H` für normale Seiten.
+fn fallback_solution(geo: &Geometry, usable: Rect) -> RowSolution {
+    let row = Row {
+        start: 0,
+        end: geo.weights.len(),
+    };
+    let height = available_height(geo, usable, 1).max(EPS);
+    let (_, upper) = height_bounds(geo, usable, row);
+    let h = height.min(upper).max(EPS);
+    let width = row_net_width(geo, usable, row);
+    let widths = allocate_widths(geo, row, width, h, 0.0).unwrap_or_else(|| {
+        (row.start..row.end)
+            .map(|index| geo.lo[index] * h)
+            .collect()
+    });
+    RowSolution {
+        rows: vec![row],
+        heights: vec![h],
+        widths: vec![widths],
+        score: INF,
+    }
 }
 
 /// Fallback-Reihenfolge: zunächst mit `min_slot_mm`, dann ohne die
-/// Mindestbreite (nur für pathologische Settings), zuletzt eine einzige
-/// Zeile. So bleibt der Plan auch bei extremen Lücken wohldefiniert.
-fn justify(geo: &Geometry, usable: Rect) -> Vec<Row> {
-    let count = geo.weights.len();
-    best_over_row_counts(geo, usable, geo.min_slot)
-        .or_else(|| best_over_row_counts(geo, usable, 0.0))
-        .unwrap_or_else(|| {
-            vec![Row {
-                start: 0,
-                end: count,
-            }]
-        })
+/// Mindestbreite (nur für pathologische Settings), zuletzt eine Zeile.
+fn solve_rect(geo: &Geometry, usable: Rect) -> RowSolution {
+    for min_slot in [geo.min_slot, 0.0] {
+        if let Some(solution) = best_over_row_counts(geo, usable, min_slot) {
+            return solution;
+        }
+    }
+    fallback_solution(geo, usable)
 }
 
 /// Platzierung: Zeilen bündig links, Fotos einer Zeile auf gemeinsamer
-/// Ober-/Unterkante. Die Breite folgt dem **Gewicht**, nicht dem nativen
-/// Seitenverhältnis; `cover_crop_uv` (SPEC-11) zeigt dazu den zentrierten,
+/// Ober-/Unterkante. Die Breite folgt dem **Gewicht**, bleibt aber in den
+/// AR-Grenzen; `cover_crop_uv` (SPEC-11/19) zeigt den zentrierten,
 /// nicht-destruktiven Ausschnitt. Kein Strecken, keine Restbreite.
-fn place_rows(geo: &Geometry, usable: Rect, photos: &[Photo], rows: &[Row]) -> Vec<PlacedPhoto> {
-    if rows.is_empty() {
-        return Vec::new();
-    }
-    let height = available_height(geo, usable, rows.len()).max(EPS);
+fn place_solution(
+    geo: &Geometry,
+    usable: Rect,
+    photos: &[Photo],
+    solution: &RowSolution,
+) -> Vec<PlacedPhoto> {
     let mut placed = Vec::with_capacity(photos.len());
     let mut y = usable.y;
-    for row in rows {
-        let width = row_width(geo, usable, *row).max(EPS);
-        let sum = geo.sum_weight(row.start, row.end).max(EPS);
-        let row_h = row_height(geo, height, *row).max(EPS);
+    for (r, &row) in solution.rows.iter().enumerate() {
+        let h = solution.heights[r].max(EPS);
         let mut x = usable.x;
-        for (index, photo) in photos.iter().enumerate().take(row.end).skip(row.start) {
-            let frame_width = width * geo.weights[index] / sum;
+        for (k, index) in (row.start..row.end).enumerate() {
+            let w = solution.widths[r][k].max(EPS);
             placed.push(PlacedPhoto {
-                photo_id: photo.id.clone(),
-                rect_mm: Rect::new(x, y, frame_width, row_h),
+                photo_id: photos[index].id.clone(),
+                rect_mm: Rect::new(x, y, w, h),
             });
-            x += frame_width + geo.gap;
+            x += w + geo.gap;
         }
-        y += row_h + geo.gap;
+        y += h + geo.gap;
     }
     placed
 }
 
 /// Ein vollständig angeordnetes Rechteck: weiche Reihenfolge (stabil nach
-/// Gewicht absteigend), dann Zeilen-DP und Platzierung. Stufe A und Stufe B
-/// benutzen **dieselbe** Funktion, damit der Füllgrad-Schätzer exakt ist.
-/// `usable` ist ein explizites mm-Rechteck — so belegt ein Spread-Blatt auch
-/// nur die Regionen rund um das mittige Bild (M4).
+/// Gewicht absteigend), dann AR-harte Zeilen-DP und Platzierung. Stufe A und
+/// Stufe B benutzen **dieselbe** Funktion, damit der Füllgrad-Schätzer exakt
+/// ist. `usable` ist ein explizites mm-Rechteck — so belegt ein Spread-Blatt
+/// auch nur die Regionen rund um das mittige Bild (M4).
 fn layout_in_rect(photos: &[Photo], settings: &Settings, usable: Rect) -> Vec<PlacedPhoto> {
     if photos.is_empty() || usable.w <= 0.0 || usable.h <= 0.0 {
         return Vec::new();
     }
     // Weiche Reihenfolge: `sort_by` ist stabil ⇒ die Ursprungsreihenfolge
-    // bleibt als Tie-Break innerhalb gleicher Gewichte erhalten. Die grobe
-    // Seitenzuordnung kommt aus den zusammenhängenden Blöcken der Stufe A.
+    // bleibt als Tie-Break innerhalb gleicher Gewichte erhalten.
     let mut ordered = photos.to_vec();
     ordered.sort_by(|a, b| {
         b.weight
@@ -318,8 +501,8 @@ fn layout_in_rect(photos: &[Photo], settings: &Settings, usable: Rect) -> Vec<Pl
             .total_cmp(&a.weight.ratio(settings))
     });
     let geo = Geometry::new(&ordered, settings);
-    let rows = justify(&geo, usable);
-    place_rows(&geo, usable, &ordered, &rows)
+    let solution = solve_rect(&geo, usable);
+    place_solution(&geo, usable, &ordered, &solution)
 }
 
 /// Ein vollständig angeordnetes Einzelblatt (Nutzfläche aus `page_index`).
@@ -327,53 +510,85 @@ fn layout_page(photos: &[Photo], settings: &Settings, page_index: u16) -> Vec<Pl
     layout_in_rect(photos, settings, usable_rect(settings, page_index))
 }
 
-/// Das spannende Bild behält eine **normale** Höhe (max. 50 % der Nutzfläche);
-/// ober-/unterhalb bleiben mind. 8 mm für die übrigen Fotos. Die Breite folgt
-/// der nativen Aspect Ratio: ein 4:3-Foto bleibt 4:3 und liegt mittig über der
-/// Falz, ein Panorama wird entsprechend breiter. Mindestens 1/4 Seitenbreite
-/// (damit es sichtbar über die Falz ragt), höchstens die Spread-Nutzbreite.
-const BAND_HEIGHT_FRACTION: f64 = 0.50;
-const BAND_MIN_REGION_MM: f64 = 8.0;
-const BAND_MIN_WIDTH_FRACTION: f64 = 0.25;
+// ---------------------------------------------------------------------------
+// M4+: Streifen über die Falz — adaptive Größe (Beschluss 2026-12-06)
+// ---------------------------------------------------------------------------
 
-/// Geometrie des spannenden Bildes in **Spread-Koordinaten** (M4): horizontal
-/// auf der Falz (`x = page_width_mm`) zentriert, vertikal zentriert. Die Breite
-/// ergibt sich aus `Höhe × native Aspect Ratio` — kein Vollbreit-Zwang.
-/// `None` ⇒ kein Platz (pathologische Lücken) ⇒ Foto wird normal einsortiert.
-fn band_geometry(photo: &Photo, settings: &Settings) -> Option<Rect> {
+/// Mit vielen Restbildern bleibt das Bild bei 50 % der Nutzhöhe (wie bisher);
+/// mit **wenigen** wächst es bis auf die volle Nutzhöhe, statt lange weiße
+/// Streifen oben/unten zu lassen (Nutzerbefund 2026-12-06).
+const BAND_BASE_FRACTION: f64 = 0.50;
+const BAND_FULL_FRACTION: f64 = 1.00;
+const BAND_SATURATION_PHOTOS: f64 = 6.0;
+/// Mindestens 1/4 Seitenbreite, damit das Bild sichtbar über die Falz ragt.
+const BAND_MIN_WIDTH_FRACTION: f64 = 0.25;
+/// Regionen dünner als `min_slot_mm` werden nicht belegt: dort entstünden nur
+/// flache Rahmen oder weiße Reststreifen (Nutzerbefund 2026-12-06).
+const BAND_MIN_REGION_MM: f64 = 20.0;
+/// Mindestplatz für die äußeren Streifen, solange Restbilder vorhanden sind.
+const BAND_SIDE_ROOM_MM: f64 = 40.0;
+
+/// Geometrie des spannenden Bildes in **Spread-Koordinaten** (M4):
+/// horizontal auf der Falz (`x = page_width_mm`) zentriert, vertikal zentriert.
+/// Die Breite folgt der nativen Aspect Ratio; die Höhe wächst adaptiv mit
+/// `1 - 0.5·min(1, surrounding/6)` — kein Vollbreit-Zwang.
+fn band_geometry(photo: &Photo, settings: &Settings, surrounding: usize) -> Rect {
     let margin = settings.margin_mm.max(0.0);
-    let gap = settings.gap_mm.max(0.0);
     let page_w = settings.page_width_mm.max(1.0);
     let usable_h = (settings.page_height_mm - 2.0 * margin).max(1.0);
-    let max_w = (2.0 * page_w - 2.0 * margin).max(1.0);
+    let full_w = (2.0 * page_w - 2.0 * margin).max(1.0);
+    // Mit Restbildern bleibt außen Platz für die Streifen-Regionen.
+    let max_w = if surrounding > 0 {
+        (full_w - 2.0 * BAND_SIDE_ROOM_MM).max(page_w)
+    } else {
+        full_w
+    }
+    .min(2.0 * page_w);
     let min_w = (page_w * BAND_MIN_WIDTH_FRACTION).min(max_w);
 
-    let room = usable_h - 2.0 * gap - 2.0 * BAND_MIN_REGION_MM;
-    let band_h = (usable_h * BAND_HEIGHT_FRACTION).min(room);
-    if band_h <= 0.0 {
-        return None;
-    }
+    let saturation = (surrounding as f64 / BAND_SATURATION_PHOTOS).min(1.0);
+    let fraction = BAND_FULL_FRACTION - (BAND_FULL_FRACTION - BAND_BASE_FRACTION) * saturation;
     let aspect = photo.aspect_ratio();
     let aspect = if aspect.is_finite() && aspect > EPS {
         aspect
     } else {
         1.0
     };
-    let band_w = (band_h * aspect).clamp(min_w, max_w);
+    let (lower, upper) = frame_aspect_bounds(aspect);
+
+    // Die adaptive Höhe darf nicht so groß werden, dass schon die **AR-
+    // Untergrenze** breiter als der verfügbare Spread ist. Vor der Korrektur
+    // 2026-12-06 stand `.min(2·page_w)` NACH dem AR-Clamp und drückte extrem
+    // breite Panoramen dadurch wieder unter `lower` (L1.14 verletzt). Jetzt
+    // wird zuerst die Höhe gestaucht, dann die Breite im **Schnitt** aus
+    // AR-Spanne und Geometrie gewählt — die harte Regel gewinnt immer.
+    let band_h = (usable_h * fraction)
+        .min(max_w / lower.max(EPS))
+        .min(usable_h)
+        .max(EPS);
+    let ar_min = lower * band_h;
+    let ar_max = upper * band_h;
+    // `min_w` ist nur kosmetisch (jede Breite > 0 geht über die Falz) und
+    // wird bei Konflikt aufgegeben — nie die harte AR-Grenze.
+    let w_low = ar_min.max(min_w.min(ar_max)).min(max_w);
+    let w_high = ar_max.min(max_w).max(w_low);
+    let band_w = (band_h * aspect).clamp(w_low, w_high);
     // Zentrierung auf der Falz garantiert x < W < right().
     let band_x = page_w - band_w / 2.0;
     let band_y = margin + (usable_h - band_h) / 2.0;
-    Some(Rect::new(band_x, band_y, band_w, band_h))
+    Rect::new(band_x, band_y, band_w, band_h)
 }
 
-/// Legt die Fotos eines Spread-Blatts **rund um** das mittige Bild an (M4,
-/// Nutzerbeschluss 2026-12-04): oben, unten **und links/rechts daneben**.
-/// `band` liegt in **Spread-Koordinaten**; für die Regionen wird es in die
-/// Seitenkoordinaten der jeweiligen Blatthälfte projiziert. Jede Region ist
-/// ein Rechteck, das das Bild mit `gap_mm` Abstand ausspart; `layout_in_rect`
-/// füllt sie gewichtsproportional. Die Fotos werden so verteilt, dass die
-/// Gewichtsdichte (Gewicht/Fläche) in allen Regionen ähnlich bleibt — die
-/// großen Seiten-Regionen neben dem Bild werden dadurch bevorzugt befüllt.
+/// Legt die Fotos eines Spread-Blatts **rund um** das mittige Bild an.
+///
+/// Regionen (Beschluss 2026-12-06, ersetzt die breit-flachen Vollbreit-
+/// Streifen von 2026-12-04): ein **äußerer Streifen über die volle Nutzhöhe**
+/// plus je ein kurzer Streifen **ober-/unterhalb des Bildes nur in dessen
+/// x-Bereich**. Dadurch entstehen keine ~178×43-mm-Rahmen mehr, in die ein
+/// Hochkantbild als schmaler Querstreifen gezwungen würde. Jede Region wird
+/// mit `layout_in_rect` AR-hart und gewichtsproportional gefüllt; die Fotos
+/// werden so verteilt, dass zuerst **jede** Region ein Bild bekommt
+/// (schwerstes in die größte), der Rest per geringster Gewichtsdichte.
 fn layout_around_band(
     photos: &[Photo],
     settings: &Settings,
@@ -383,80 +598,72 @@ fn layout_around_band(
     let usable = usable_rect(settings, page_index);
     let gap = settings.gap_mm.max(0.0);
     let page_w = settings.page_width_mm.max(1.0);
-    let band_bottom = band.bottom();
-
-    // Obere / untere Region über die volle Nutzbreite.
-    let top = Rect::new(
-        usable.x,
-        usable.y,
-        usable.w,
-        (band.y - usable.y - gap).max(0.0),
-    );
-    let bottom = Rect::new(
-        usable.x,
-        band_bottom + gap,
-        usable.w,
-        (usable.bottom() - (band_bottom + gap)).max(0.0),
-    );
+    let min_region = settings.min_slot_mm.max(BAND_MIN_REGION_MM);
 
     // Horizontale Projektion des Bandes in **Seitenkoordinaten**. Linkes
     // Blatt (gerade globale Seitenzahl): spread-x == seiten-x, das Bild
-    // reicht bis zur Falz x = W. Rechtes Blatt: spread-x = W + seiten-x, das
-    // Bild beginnt an der Falz (seiten-x = 0). Die Falz-Seite des Bildes
-    // liegt damit immer am Blattrand ⇒ je Blatt höchstens eine Seiten-Region.
+    // reicht bis zur Falz x = W. Rechtes Blatt: spread-x = W + seiten-x,
+    // das Bild beginnt an der Falz (seiten-x = 0).
     let (band_lo, band_hi) = if page_index % 2 == 0 {
         (band.x, page_w)
     } else {
         (0.0, band.right() - page_w)
     };
-    let lo = band_lo.max(usable.x);
-    let hi = band_hi.min(usable.right());
+    let inner_left = band_lo.max(usable.x);
+    let inner_right = band_hi.min(usable.right());
+    let inner_w = (inner_right - inner_left).max(0.0);
 
-    // Mittelzeile: links und rechts des Bildes bleibt freier Platz.
-    let mut middle: Vec<Rect> = Vec::with_capacity(2);
-    if hi <= lo + EPS {
-        // Bild berührt die Nutzfläche in der Mittelzeile nicht ⇒ ganze Zeile frei.
-        let full = Rect::new(usable.x, band.y, usable.w, band.h);
-        if full.h > 1.0 {
-            middle.push(full);
-        }
+    let outer = if page_index % 2 == 0 {
+        Rect::new(
+            usable.x,
+            usable.y,
+            (inner_left - usable.x - gap).max(0.0),
+            usable.h,
+        )
     } else {
-        let left = Rect::new(usable.x, band.y, (lo - usable.x - gap).max(0.0), band.h);
-        let right = Rect::new(
-            hi + gap,
-            band.y,
-            (usable.right() - (hi + gap)).max(0.0),
-            band.h,
-        );
-        if left.w > 1.0 {
-            middle.push(left);
-        }
-        if right.w > 1.0 {
-            middle.push(right);
-        }
-    }
-
-    // Reihenfolge steuert den Gleichstand der Greedy-Verteilung: linkes Blatt
-    // belegt zuerst die obere, rechtes zuerst die untere Zeile. Bei wenigen
-    // Fotos bleibt so nicht auf **beiden** Blättern dieselbe Zeile leer —
-    // die Doppelseite trägt dann oben und unten Fotos.
-    let (first_row, last_row) = if page_index % 2 == 0 {
-        (top, bottom)
-    } else {
-        (bottom, top)
+        Rect::new(
+            inner_right + gap,
+            usable.y,
+            (usable.right() - inner_right - gap).max(0.0),
+            usable.h,
+        )
     };
-    let mut regions: Vec<Rect> = Vec::with_capacity(4);
-    if first_row.h > 1.0 {
-        regions.push(first_row);
-    }
-    regions.extend(middle);
-    if last_row.h > 1.0 {
-        regions.push(last_row);
+    let above = Rect::new(
+        inner_left,
+        usable.y,
+        inner_w,
+        (band.y - usable.y - gap).max(0.0),
+    );
+    let below = Rect::new(
+        inner_left,
+        band.bottom() + gap,
+        inner_w,
+        (usable.bottom() - band.bottom() - gap).max(0.0),
+    );
+
+    // Reihenfolge steuert den Gleichstand: linkes Blatt belegt zuerst die
+    // obere, rechtes zuerst die untere Zeile. Bei wenigen Fotos bleibt so
+    // nicht auf **beiden** Blättern dieselbe Zeile leer.
+    let raw: Vec<Rect> = if page_index % 2 == 0 {
+        vec![above, outer, below]
+    } else {
+        vec![below, outer, above]
+    };
+    let mut regions: Vec<Rect> = raw
+        .iter()
+        .copied()
+        .filter(|region| region.w >= min_region && region.h >= min_region)
+        .collect();
+    if regions.is_empty() {
+        // Pathologische Settings: lieber kleine AR-konforme Rahmen als
+        // Fotos zu verlieren oder das Bild zu überlappen.
+        regions = raw
+            .into_iter()
+            .filter(|region| region.w > 1.0 && region.h > 1.0)
+            .collect();
     }
     if regions.is_empty() {
-        // Pathologische Settings: keine Region belegbar ⇒ Fotos trotzdem
-        // platzieren (kein Verlust), notfalls über dem Bild.
-        return layout_in_rect(photos, settings, usable);
+        return Vec::new();
     }
 
     // Gewichtsabsteigend (stabil) ⇒ L1.5 bleibt nach dem Sortieren erfüllt.
@@ -467,12 +674,20 @@ fn layout_around_band(
             .total_cmp(&a.weight.ratio(settings))
     });
 
-    // Greedy: jedes Foto in die Region mit der kleinsten resultierenden
-    // Gewichtsdichte. Große Regionen (neben dem Bild) werden so zuerst
-    // belegt — genau der Platz, der vorher weiß blieb.
+    // Pass 1: jede Region bekommt ein Foto — das schwerste in die größte
+    // Region. Sonst konzentriert die Dichte-Verteilung alles in den großen
+    // äußeren Streifen und oben/unten bleibt weiß.
+    let mut order: Vec<usize> = (0..regions.len()).collect();
+    order.sort_by(|&a, &b| regions[b].area().total_cmp(&regions[a].area()));
     let mut buckets: Vec<Vec<Photo>> = (0..regions.len()).map(|_| Vec::new()).collect();
     let mut loads = vec![0.0_f64; regions.len()];
-    for photo in &ordered {
+    for (slot, photo) in ordered.iter().take(regions.len()).enumerate() {
+        let index = order[slot];
+        loads[index] += photo.weight.ratio(settings).max(0.01);
+        buckets[index].push(photo.clone());
+    }
+    // Pass 2: Rest in die Region mit der kleinsten resultierenden Dichte.
+    for photo in ordered.iter().skip(regions.len()) {
         let weight = photo.weight.ratio(settings).max(0.01);
         let mut best = 0_usize;
         let mut best_density = f64::INFINITY;
@@ -535,11 +750,10 @@ fn spread_any_in(
 ///
 /// Seiten werden **global** (1-basiert über alle Sektionen) nummeriert — die
 /// Gutter-Seite (`usable_rect`, SPEC-08) und die Spread-Paarung
-/// (`spread_indices`) müssen dieselbe Zählung verwenden, sonst sitzt die Falz
-/// an Sektionsgrenzen falsch. Markierte Fotos (`Photo.span`) liegen als Bild
-/// über der Falz einer Doppelseite (M4); die übrigen Fotos der beiden Blätter
-/// füllen den Platz rundherum (oben, unten, links/rechts daneben). Die
-/// Geometrie steht in `LayoutPlan.spans` (Spread-Koordinaten, AGENTS.md §3.5).
+/// (`spread_indices`) müssen dieselbe Zählung verwenden. Markierte Fotos
+/// (`Photo.span`) liegen als Bild über der Falz (M4); die übrigen Fotos
+/// füllen den Platz rundherum. Die Streifenhöhe richtet sich nach der Anzahl
+/// der Restbilder auf dem Spread (Beschluss 2026-12-06).
 #[must_use]
 pub fn solve(book: &Book) -> LayoutPlan {
     let settings = &book.settings;
@@ -617,44 +831,17 @@ pub fn solve(book: &Book) -> LayoutPlan {
         }
     }
 
-    // Streifen-Geometrie je Spread (mittig über der Falz); ohne Platz ⇒
-    // Claim aufgeben, damit das Foto normal einsortiert wird.
-    let mut band_rects: Vec<Option<Rect>> = vec![None; spreads.len()];
-    for (spread_index, claim) in claimed.iter().enumerate() {
-        if let Some((_, photo)) = claim {
-            band_rects[spread_index] = band_geometry(photo, settings);
-        }
-    }
-    for (spread_index, rect) in band_rects.iter().enumerate() {
-        if rect.is_none() {
-            claimed[spread_index] = None;
-        }
-    }
+    // Streifen-Fotos aus der normalen Pagination herausnehmen.
+    let band_ids: Vec<PhotoId> = claimed
+        .iter()
+        .flatten()
+        .map(|(_, photo)| photo.id.clone())
+        .collect();
 
-    // Pro globaler Seite: welcher Spread trägt den Streifen?
-    let mut band_of_page: Vec<Option<usize>> = vec![None; page_count];
-    let mut band_ids: Vec<PhotoId> = Vec::new();
-    for (spread_index, claim) in claimed.iter().enumerate() {
-        if band_rects[spread_index].is_none() {
-            continue;
-        }
-        if let Some((_, photo)) = claim {
-            band_ids.push(photo.id.clone());
-            let (left, right) = spreads[spread_index];
-            if let Some(page) = left {
-                band_of_page[page] = Some(spread_index);
-            }
-            if let Some(page) = right {
-                band_of_page[page] = Some(spread_index);
-            }
-        }
-    }
-
-    // Seiten in globaler Reihenfolge. Stufe A sieht nur die nicht-spannenden
-    // Fotos; Seiten mit Streifen werden um ihn herum angeordnet.
-    // `page_index` = globale 1-basierte Seitenzahl (SPEC-08).
-    let mut plan = LayoutPlan::default();
-    let mut global_index = 0_usize;
+    // Stufe A: pro globaler Seite die Fotos (zusammenhängende Blöcke).
+    // Wird **vor** der Streifengeometrie benötigt, weil deren Höhe von der
+    // Anzahl Restbilder auf dem Spread abhängt.
+    let mut pages: Vec<(SectionId, Vec<Photo>)> = Vec::with_capacity(page_count);
     for section in &book.sections {
         let normal: Vec<Photo> = section
             .photos
@@ -668,30 +855,68 @@ pub fn solve(book: &Book) -> LayoutPlan {
             pages: section.pages,
             photos: normal.clone(),
         };
-        let blocks = paginate(&temp, settings);
-        for (local_index, block) in blocks.iter().enumerate() {
-            let global = global_index + local_index;
-            let page_index = u16::try_from(global + 1).unwrap_or(u16::MAX);
-            let mut page = PageLayout::new(section.id.clone(), page_index);
+        for block in paginate(&temp, settings) {
             let photos: Vec<Photo> = block.iter().map(|&index| normal[index].clone()).collect();
-            let band = band_of_page.get(global).copied().flatten();
-            if photos.is_empty() {
-                // Eine Streifen-Seite ist nicht „leer" (der Streifen liegt
-                // als `LayoutPlan.spans` darüber).
-                page.empty = band.is_none();
-            } else if let Some(spread_index) = band {
-                if let Some(band_rect) = band_rects.get(spread_index).copied().flatten() {
-                    page.areas = layout_around_band(&photos, settings, page_index, band_rect);
-                } else {
-                    page.areas =
-                        layout_in_rect(&photos, settings, usable_rect(settings, page_index));
-                }
-            } else {
-                page.areas = layout_in_rect(&photos, settings, usable_rect(settings, page_index));
-            }
-            plan.pages.push(page);
+            pages.push((section.id.clone(), photos));
         }
-        global_index += usize::from(section.pages);
+    }
+
+    // Restbilder je Spread ⇒ adaptive Streifenhöhe.
+    let mut surrounding: Vec<usize> = vec![0; spreads.len()];
+    for (index, (left, right)) in spreads.iter().enumerate() {
+        let mut count = 0;
+        if let Some(page) = left {
+            count += pages.get(*page).map_or(0, |(_, photos)| photos.len());
+        }
+        if let Some(page) = right {
+            count += pages.get(*page).map_or(0, |(_, photos)| photos.len());
+        }
+        surrounding[index] = count;
+    }
+    let mut band_rects: Vec<Option<Rect>> = vec![None; spreads.len()];
+    for (spread_index, claim) in claimed.iter().enumerate() {
+        if let Some((_, photo)) = claim {
+            band_rects[spread_index] =
+                Some(band_geometry(photo, settings, surrounding[spread_index]));
+        }
+    }
+
+    // Pro globaler Seite: welcher Spread trägt den Streifen?
+    let mut band_of_page: Vec<Option<usize>> = vec![None; page_count];
+    for (spread_index, rect) in band_rects.iter().enumerate() {
+        if rect.is_none() {
+            continue;
+        }
+        let (left, right) = spreads[spread_index];
+        if let Some(page) = left {
+            band_of_page[page] = Some(spread_index);
+        }
+        if let Some(page) = right {
+            band_of_page[page] = Some(spread_index);
+        }
+    }
+
+    // Seiten in globaler Reihenfolge. `page_index` = globale 1-basierte
+    // Seitenzahl (SPEC-08).
+    let mut plan = LayoutPlan::default();
+    for (global, (section_id, photos)) in pages.iter().enumerate() {
+        let page_index = u16::try_from(global + 1).unwrap_or(u16::MAX);
+        let mut page = PageLayout::new(section_id.clone(), page_index);
+        let band = band_of_page.get(global).copied().flatten();
+        if photos.is_empty() {
+            // Eine Streifen-Seite ist nicht „leer" (der Streifen liegt
+            // als `LayoutPlan.spans` darüber).
+            page.empty = band.is_none();
+        } else if let Some(spread_index) = band {
+            if let Some(band_rect) = band_rects.get(spread_index).copied().flatten() {
+                page.areas = layout_around_band(photos, settings, page_index, band_rect);
+            } else {
+                page.areas = layout_in_rect(photos, settings, usable_rect(settings, page_index));
+            }
+        } else {
+            page.areas = layout_in_rect(photos, settings, usable_rect(settings, page_index));
+        }
+        plan.pages.push(page);
     }
 
     // Streifen in den Plan (nach spread_index sortiert ⇒ deterministisch).
@@ -824,7 +1049,8 @@ fn estimate_fill(photos: &[Photo], settings: &Settings) -> f64 {
 }
 
 /// Stufe B: ordnet die Fotos eines Einzelblatts in bündigen,
-/// breitenfüllenden Zeilen an — **Fläche nach Gewicht**, Reihenfolge weich.
+/// breitenfüllenden, **AR-harten** Zeilen an — Fläche nach Gewicht (weich),
+/// Reihenfolge weich.
 #[must_use]
 pub fn arrange_page(photos: &[Photo], settings: &Settings, page_index: u16) -> Vec<PlacedPhoto> {
     layout_page(photos, settings, page_index)

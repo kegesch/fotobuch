@@ -58,6 +58,59 @@ impl Rect {
     }
 }
 
+/// Maximale relative Abweichung des Rahmen-Seitenverhältnisses vom nativen
+/// Bildverhältnis (Beschluss 2026-12-06).
+///
+/// Ein Rahmen darf höchstens 1,5× flacher bzw. höher als das Original werden —
+/// sonst entstehen die „sehr flachen", unbrauchbaren Ausschnitte aus dem
+/// Nutzerbefund.
+pub const FRAME_ASPECT_CAP: f64 = 1.5;
+
+/// Erlaubtes Rahmen-Seitenverhältnis `f = w/h` (Beschluss 2026-12-06,
+/// Kappe korrigiert 2026-12-06).
+///
+/// **Hart:** kein Orientierungswechsel — ein Querformatbild (`a > 1`) bekommt
+/// nie einen Hochkant-Rahmen (`f ≥ 1`), ein Hochkantbild (`a < 1`) nie einen
+/// Querformat-Rahmen (`f ≤ 1`); `1.0` (quadratisch) ist die Grenze. Ein
+/// quadratisches Bild darf in beide Richtungen gedeckelt abweichen.
+///
+/// **Kappe:** zusätzlich `a / CAP ≤ f ≤ a · CAP`. Beide Regeln gelten
+/// **gleichzeitig**: die `1.0`-Grenze darf die Kappe auf der zu ihr zeigenden
+/// Seite nicht aufheben. Genau das war bis 2026-12-06 der Fehler — dort war
+/// `lower`/`upper` auf dieser Seite einfach `1.0`, sodass ein 2:1-Bild einen
+/// quadratischen Rahmen (`f = 1.0`, also `f/a = 0.5` ⇒ **50 % Crop**) bekam,
+/// obwohl AGENTS.md §2 und L1.14 „höchstens 1,5× / ≤ 1/3" verlangen.
+///
+/// Damit gilt für **jedes** `a`: `min(f/a, a/f) ≥ 1/CAP`, der sichtbare
+/// Bildanteil beträgt also mindestens `2/3` und der Crop-Verlust höchstens
+/// `1/3`. Weiche Kosten im Solver halten den Crop darüber hinaus möglichst
+/// klein.
+///
+/// Das ist Teil des `LayoutPlan`-Vertrags: `layout`, `preview` und
+/// `export_cewe` lesen dieselben `rect_mm`; die Grenze gilt für jeden Rahmen.
+#[must_use]
+pub fn frame_aspect_bounds(source_aspect: f64) -> (f64, f64) {
+    let a = if source_aspect.is_finite() && source_aspect > f64::EPSILON {
+        source_aspect
+    } else {
+        1.0
+    };
+    // `max`/`min` mit 1.0 = Orientierungsregel; der andere Operand = Kappe.
+    // Die Kappe muss auf BEIDEN Seiten wirken, sonst kippt sie bei extremen
+    // Aspekten zur 1.0-Grenze hin weg (siehe Dokumentation oben).
+    let lower = if a > 1.0 {
+        (a / FRAME_ASPECT_CAP).max(1.0)
+    } else {
+        a / FRAME_ASPECT_CAP
+    };
+    let upper = if a < 1.0 {
+        (a * FRAME_ASPECT_CAP).min(1.0)
+    } else {
+        a * FRAME_ASPECT_CAP
+    };
+    (lower, upper)
+}
+
 /// Zentrierter „Cover"-Crop als normiertes UV-Rechteck (0..1, nicht mm).
 ///
 /// Der sichtbare Ausschnitt des Quellbilds füllt den Rahmen (`rect`) ohne
@@ -196,6 +249,55 @@ mod tests {
         assert!(!a.overlaps(b, 1e-6));
         let c = Rect::new(9.0, 0.0, 10.0, 10.0);
         assert!(a.overlaps(c, 1e-6));
+    }
+
+    #[test]
+    fn landscape_frame_never_becomes_portrait() {
+        // 4:3 ⇒ nie schmaler als quadratisch, hoechstens 1,5x flacher.
+        let (lo, hi) = frame_aspect_bounds(4.0 / 3.0);
+        assert!((lo - 1.0).abs() < 1e-9);
+        assert!((hi - 2.0).abs() < 1e-9);
+        // 3:1 ⇒ die Kappe greift AUCH zur 1.0-Grenze hin: f >= a/1.5 = 2.0.
+        // Vor der Korrektur war hier lo = 1.0 (50 % Crop erlaubt).
+        let (lo, hi) = frame_aspect_bounds(3.0);
+        assert!((lo - 2.0).abs() < 1e-9);
+        assert!((hi - 4.5).abs() < 1e-9);
+    }
+
+    #[test]
+    fn portrait_frame_never_becomes_landscape() {
+        // 1:2 ⇒ nie breiter als 0.75 (= 1,5 x 0.5), hoechstens 1,5x hoeher.
+        // Vor der Korrektur war hier hi = 1.0 (50 % Crop erlaubt).
+        let (lo, hi) = frame_aspect_bounds(0.5);
+        assert!((lo - 1.0 / 3.0).abs() < 1e-9);
+        assert!((hi - 0.75).abs() < 1e-9);
+    }
+
+    /// Die Kappe gilt jetzt für **jedes** Seitenverhältnis: an beiden
+    /// Intervall-Endpunkten bleibt mindestens `1/CAP` des Bildes sichtbar.
+    #[test]
+    fn cap_limits_crop_loss_to_one_third_for_every_aspect() {
+        let min_visible = 1.0 / FRAME_ASPECT_CAP;
+        for a in [0.25, 0.5, 0.9, 1.0, 1.1, 4.0 / 3.0, 2.0, 3.0, 8.0] {
+            let (lo, hi) = frame_aspect_bounds(a);
+            assert!(lo <= hi, "leeres Intervall bei a={a}: {lo}..{hi}");
+            let visible = |f: f64| (f / a).min(a / f);
+            assert!(
+                visible(lo) >= min_visible - 1e-9,
+                "a={a}: untere Grenze {lo} schneidet zu viel weg"
+            );
+            assert!(
+                visible(hi) >= min_visible - 1e-9,
+                "a={a}: obere Grenze {hi} schneidet zu viel weg"
+            );
+        }
+    }
+
+    #[test]
+    fn square_frame_stays_capped_on_both_sides() {
+        let (lo, hi) = frame_aspect_bounds(1.0);
+        assert!((lo - 1.0 / 1.5).abs() < 1e-9);
+        assert!((hi - 1.5).abs() < 1e-9);
     }
 
     #[test]

@@ -55,19 +55,24 @@ cargo deny check
 
 ## L1 — Layout & Preview
 
-Golden-Tests in `tests/layout_goldens.rs` mit **rein deterministischem Solver** (DP über
-Zeilen-Partitionen; kein GA, kein RNG, daher kein Seed nötig). Snapshots liegen in
-`validation/fixtures/` und sind diffbar.
+Golden-Tests in `tests/layout_goldens.rs` mit **rein deterministischem Solver**
+(vollständige Enumeration aller Zeilen-Partitionen, kein GA, kein RNG, daher kein
+Seed nötig). Snapshots liegen in `validation/fixtures/` und sind diffbar. Nach der
+Layout-Reform 2026-12-06 wurden `layout_golden.json` und `minimal.data.mcf.xml`
+bewusst neu erzeugt (nur Rahmenkoordinaten/Cutouts, keine Produktfelder).
 
 Invarianten (pro `LayoutPlan`, als `assert!` im Test):
 
 1. Keine zwei `PlacedPhoto.rect_mm` überlappen sich (ε = 1e-6).
 2. Alle Rects liegen innerhalb der Seite abzüglich `margin_mm` (außen) bzw. `gutter_mm` (innen).
 3. Gemessener Abstand zwischen benachbarten Rects ≥ `gap_mm − ε`.
-4. **Kein Strecken:** der über `cover_crop_uv` abgeleitete, sichtbare `<cutout>`-Ausschnitt
-   hat dasselbe Seitenverhältnis wie das `rect` (± 1e-6) und liegt vollständig im Bild
-   (UV in 0..1). Die Bilddaten bleiben unangetastet; das `rect` beschreibt nur den Rahmen
-   und **darf** vom nativen Foto-Seitenverhältnis abweichen (nicht-destruktiver Crop-Viewport).
+4. **Kein Strecken + harte AR-Grenze (Beschluss 2026-12-06):** der über
+   `cover_crop_uv` abgeleitete, sichtbare `<cutout>`-Ausschnitt hat dasselbe
+   Seitenverhältnis wie das `rect` (± 1e-6) und liegt vollständig im Bild
+   (UV in 0..1). Die Bilddaten bleiben unangetastet; das `rect` beschreibt den
+   Rahmen und darf vom nativen Foto-Seitenverhältnis abweichen — aber **nur**
+   innerhalb von `kernel::layout::frame_aspect_bounds(a)`: kein
+   Orientierungswechsel, höchstens 1,5× flacher/höher (siehe L1.14).
 5. **Weiche Reihenfolge** (Beschluss 2026-12-03, ersetzt „Reihenfolge erhalten"):
    Stufe A liefert zusammenhängende Blöcke ⇒ die **Seitenzuordnung** folgt der Reihenfolge
    in `Section.photos` (Bild weit nach hinten schieben ⇒ andere Seite der Sektion), und
@@ -78,24 +83,24 @@ Invarianten (pro `LayoutPlan`, als `assert!` im Test):
    linken Nutzfläche. Damit gibt es durchgehende Zeilenlinien statt versetzter Einzel-Slots.
    *Ausnahme:* Auf Bild-Blättern (M4, L1.13) beginnen Zeilen an ihrer Region, also auch
    rechts des mittigen Bildes — nicht zwingend an der linken Nutzfläche.
-7. **Gewicht vor Reihenfolge** (Beschluss 2026-12-03, ersetzt L1.7 vom 2026-12-01):
-   `Settings.ratios` sind der **primäre Flächenschlüssel**. **Pro Einzelblatt** ist die
-   Rahmenfläche proportional zum Gewicht (`A_i = W_zeile · H_verfügbar · w_i / Σw`, bis auf
-   den kleinen Lückenanteil der Zeile); eine Änderung der `ratios` muss den Plan verändern,
-   und ein „Groß"-Rahmen muss größer sein als ein „Klein"-Rahmen derselben Seite —
-   unabhängig vom nativen Seitenverhältnis. Ein Blatt mit nur einem Foto füllt es
-   vollständig (L1.10), daher gilt die Proportionalität nicht über Seitengrenzen hinweg.
-    Die frühere weiche Präferenz (nur Kostenterm) und die noch ältere harte
-   ±20 %-Flächenbindung sind damit abgelöst: letztere erzwang 2026-12-01 ohne Crop-Viewport
-   gleiche Flächen und versetzte, lückenhafte Layouts; mit dem nicht-destruktiven
-   `<cutout>` (Stufe B) ist die Flächenproportionalität ohne Lücken/Strecken möglich.
+7. **Gewicht weich, AR hart** (Beschluss 2026-12-06, ersetzt „Gewicht vor
+   Reihenfolge" vom 2026-12-03): `Settings.ratios` bleiben der Flächenschlüssel —
+   Zeilenhöhe ∝ Gewichtssumme, Rahmenbreite ∝ Einzelgewicht —, werden aber von
+   `frame_aspect_bounds` **gedeckelt**. Eine Änderung der `ratios` muss den Plan
+   verändern; bei vergleichbaren Seitenverhältnissen dominiert ein „Groß"-Rahmen
+   die kleineren. Die alte strikte Proportionalität „unabhängig vom nativen
+   Seitenverhältnis" ist bewusst aufgehoben: sie erzwang invertierte, flache
+   Rahmen. Auf fast quadratischen Blättern kann die Untergrenze `f ≥ 1` mehrere
+   Querformatbilder derselben Zeile auf quadratische Rahmen festnageln — die
+   kleinen Gewichte sind dann nicht weiter unterscheidbar (akzeptiert, L1.14).
 8. Jede der `pages` Einzelblätter hat ≥ 1 Area (außer markierte Leerseiten aus dem Padding).
 9. `sum(section.pages) == LayoutPlan.pages.len()`.
 10. **Füllgrad:** Standard-Fixture ≥ 70 % je Seite, Screenshot-Regression ≥ 80 % je Seite,
-    Golden-Mittelwert ≥ 70 %. Ein einzelnes Foto nutzt die **volle** Slot-Fläche (kein
-    `FILL`-Deckel): Zeilenhöhe ∝ Gewichtssumme, Breite ∝ Einzelgewicht. Da der Crop-Viewport
-    die Rahmen füllt, ist der Füllgrad die belegte **Rahmen**fläche; die Bilddaten selbst
-    bleiben vollständig (kein destruktives Cropping).
+    Golden-Mittelwert ≥ 70 %. Ein einzelnes Foto nutzt die **volle Breite** und
+    **≥ 90 %** der Nutzfläche (kein `FILL`-Deckel): die harte AR-Grenze erlaubt auf
+    einem fast quadratischen Blatt kein 178×190-mm-Querformat, daher bleibt ein
+    schmaler Reststreifen (L1.10 angepasst 2026-12-06). Der Füllgrad ist die
+    belegte **Rahmen**fläche; die Bilddaten bleiben vollständig.
 
 Property-Tests (fest verdrahteter LCG-Seed, ab M2): zufällige Bildanzahlen/Gewichte/Pages ⇒
 Invarianten halten.
@@ -113,17 +118,100 @@ Zusätzliche, headless geprüfte Invarianten (`kernel/layout.rs`,
 12. **Bild mittig über der Falz:** Für jedes `plan.spans` gilt
     `rect.x < W < rect.right()` und `0 ≤ rect ≤ 2W × H`; `spread_index` ist ein
     voller Spread. Die Falz liegt in der Bildmitte (`(x + right())/2 ≈ W`), die
-    Breite folgt der nativen Aspect Ratio (`rect.aspect()` ≈ Bild-AR, **kein**
-    Vollbreit-Zwang; nur Panoramen werden breiter). Jedes Foto ist genau
-    **einmal** platziert (Area **oder** Streifen). `Photo.span` überlebt den
-    `*.foto.json`-Roundtrip; alte Dateien ohne Feld laden (`#[serde(default)]`).
+    Breite folgt der nativen Aspect Ratio (**kein** Vollbreit-Zwang; nur
+    Panoramen werden breiter). Geometrische Klemmen (`max_w`, `min_w`) werden
+    anschließend zusätzlich auf `frame_aspect_bounds` geklemmt, damit auch der
+    Streifen L1.14 einhält. Jedes Foto ist genau **einmal** platziert (Area
+    **oder** Streifen). `Photo.span` überlebt den `*.foto.json`-Roundtrip; alte
+    Dateien ohne Feld laden (`#[serde(default)]`).
 13. **Kein Überlappen:** Die Areas der beiden Bild-Blätter liegen in bis zu
-    drei Regionen je Blatt — oberhalb, unterhalb **und links/rechts neben**
-    dem Bild (Nutzerbeschluss 2026-12-04; gewichtsdichte-balanciert verteilt)
-    —, alle mit `gap_mm` Abstand. In Spread-Koordinaten (rechtes Blatt:
+    drei Regionen je Blatt (Beschluss 2026-12-06): ein **äußerer Streifen über
+    die volle Nutzhöhe** plus je ein kurzer Streifen **ober-/unterhalb nur im
+    x-Bereich des Bildes** — keine breit-flachen Vollbreit-Regionen mehr
+    (ersetzt die Aufteilung von 2026-12-04). Zuerst bekommt jede Region ein
+    Foto (schwerstes in die größte), der Rest wird gewichtsdichte-balanciert
+    verteilt; alle mit `gap_mm` Abstand. In Spread-Koordinaten (rechtes Blatt:
     `x + W`) überlappt **keine** Area das Bild-Rechteck (2D-Prüfung, nicht
     nur y-Bereich). Der Golden-Snapshot bleibt bytegleich
     (`skip_serializing_if` bei leerer `spans`).
+
+### L1.14 — Harte AR-Grenze & adaptives Falzbild (Beschluss 2026-12-06)
+
+14. **Rahmen-Seitenverhältnis:** Für **jedes** `PlacedPhoto.rect_mm` und jeden
+    `SpanPlacement.rect_mm` gilt `frame_aspect_bounds(source_aspect)` aus
+    `kernel/layout.rs`: `a > 1 ⇒ w/h ≥ 1` (nie Hochkant), `a < 1 ⇒ w/h ≤ 1`
+    (nie Querformat), `1.0` = Grenze, zusätzlich `a/1.5 ≤ w/h ≤ a·1.5`.
+    **Korrigiert 2026-12-06:** die Kappe galt vorher nur auf der von `1.0`
+    weg zeigenden Seite; `frame_aspect_bounds(2.0)` erlaubte `f = 1.0`
+    und damit 50 % Crop. Jetzt gilt sie auf **beiden** Seiten ⇒ für jedes
+    `a` ist der sichtbare Bildanteil ≥ `2/3` (Crop ≤ `1/3`), geprüft in
+    `kernel::layout::tests::cap_limits_crop_loss_to_one_third_for_every_aspect`
+    und `aspect_cap_is_enforced_on_both_sides`. Geprüft außerdem in
+    `assert_frame_aspects` (`slices/layout/tests.rs`), inkl. Property-Tests
+    und Band-Seiten. Ein Hochkantbild wird **nie** zum flachen Querstreifen;
+    kein Crop über 1,5×.
+15. **Adaptives Falzbild:** Die Streifenhöhe fällt monoton mit der Zahl der
+    Restbilder auf dem Spread: 0 Restbilder ⇒ volle Nutzhöhe, ≥ 6 ⇒ 50 %
+    (`1 − 0.5·min(1, N/6)`). Damit gibt es bei zu wenigen Bildern keine langen
+    weißen Streifen oben/unten mehr. Geprüft in
+    `band_grows_adaptively_with_the_number_of_surrounding_photos`.
+16. **Gewicht bleibt Kostenterm:** Auch bei extrem gemischten Aspekten und auf
+    Band-Seiten muss eine Änderung von `Settings.ratios` den `LayoutPlan`
+    verändern (`extreme_aspects_never_invert_orientation`,
+    `weight_ratios_change_the_layout`).
+
+### L1.17 — Messbare Layout-Fitness (2026-12-06)
+
+`slices/layout/metrics.rs` berechnet aus **einem** `LayoutPlan` + `Book` die
+beiden Hauptziele als Zahlen (alle `0..1`, kleiner ist besser):
+
+| Feld | Bedeutung |
+|---|---|
+| `free_ratio` | Anteil der Nutzfläche ohne Rahmen; nur nicht-leere Seiten, Falz-Streifen-Anteil zählt als belegt |
+| `crop_loss_ratio` | `1 − uv.w·uv.h` pro Foto, also der vom `<cutout>` nicht gezeigte Bildanteil |
+| `weighted_crop_loss_ratio` | dasselbe, gewichtet mit `Weight::ratio` |
+| `max_crop_loss` | Ausreißer: stärkster Crop eines einzelnen Fotos |
+| `weight_deviation` | Total-Variation Flächenanteil ↔ Gewichts-Ratio |
+| `order_deviation` | Anteil invertierter Paare der groben Seitenzuordnung (L1.5) |
+
+`fitness()` fasst sie gewichtet zu einem Skalar zusammen; `pareto_front()`
+markiert nicht-dominierte `(frei, crop)`-Punkte. **Die Ziele sind gegenläufig** —
+es gibt kein gemeinsames Minimum ohne Gewichtung, deshalb ein Sweep statt einer
+einzelnen „Wahrheitszahl".
+
+17. **Explizite Schranken** (`tests/layout_goldens.rs::golden_metrics_stay_within_explicit_bounds`):
+    gemessener Stand **nach** der Kernel-Korrektur 2026-12-06: `frei = 0.0584`,
+    `crop = 0.3056` (gewichtet `0.2857`), `max = 0.3333`, `fitness = 0.3666`.
+    Vorher: `0.0565 / 0.3482 / 0.3168 / 0.5000 / 0.3900`. Obergrenzen:
+    `frei ≤ 0.08`, gewichteter `crop ≤ 0.31`, `max ≤ 0.34`,
+    `fitness ≤ 0.39`, `order_deviation ≤ 0.01`. Zusätzlich muss die aus
+    `frame_aspect_bounds` berechnete Kappe **exakt** der dokumentierten
+    `1 − 1/CAP` entsprechen.
+18. **Pareto-Sweep** (`pareto_sweep_shows_the_free_area_crop_tradeoff`): 28
+    Konfigurationen über `gap_mm`, `ratios`, Blattbreite und Belegungsdichte
+    liefern ≥ 2 nicht-dominierte Punkte (gemessen: 3). Die Ziele bleiben
+    gegenläufig.
+19. **Folgen der Kappen-Korrektur (bewusst akzeptiert, Golden neu erzeugt):**
+    `validation/fixtures/layout_golden.json` wurde neu geschrieben.
+    `minimal.data.mcf.xml` wurde ebenfalls neu geschrieben und blieb
+    **gegenüber dem Arbeitsstand** bytegleich: das Export-Fixture enthält nur
+    4:3-Bilder, deren `frame_aspect_bounds` von der Kappen-Korrektur nicht
+    berührt werden (`lo = 1.0`, `hi = 2.0` vor und nach der Korrektur).
+    Der `git diff` gegen `HEAD` zeigt dort die bereits vorhandenen,
+    uncommiteten Änderungen der Layout-Reform 2026-12-06 — keine neuen.
+    `slices/layout/solver.rs::band_geometry` musste die
+    Klemm-Reihenfolge korrigieren: früher stand `.min(2·page_w)` **nach** dem
+    AR-Clamp und drückte extreme Panoramen unter `lower`; jetzt wird zuerst
+    die adaptive Höhe gestaucht, dann die Breite im Schnitt aus AR-Spanne
+    und Geometrie gewählt. `no_small_photo_ever_outranks_a_large_one`
+    ersetzt die strikte Mittel > Klein > Sehr-klein-Kette: auf Seite 2 des
+    Golden belegen die AR-Untergrenzen von `g3`/`g4` exakt die Nettobreite,
+    das Gewicht hat dort keinen Spielraum mehr (L1.7 „Gewicht weich").
+    **Bekannt, offen:** dieses eine Fixture ist dadurch vollständig
+    AR-festgenagelt — `Settings.ratios` verändert seinen Plan nicht mehr.
+    L1.7 bleibt über `weight_ratios_change_the_layout` (anderes Fixture)
+    grün. Gewicht hier wieder wirksam zu machen bräuchte Solver-Slack
+    (etwas mehr Weiß) — eigener Task.
 
 ## L2 — `.mcfx`-Export
 

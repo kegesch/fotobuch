@@ -21,6 +21,15 @@ Seitenmitte spannend" markiert werden (`Photo.span`); der Solver legt sie als
 Streifen über die Falz (`LayoutPlan.spans`), die übrigen Fotos füllen den Platz
 rundherum (oben, unten, links/rechts daneben). Details in Kapitel 3c.
 
+**Neu (2026-12-06, Layout-Reform):** Harte **Seitenverhältnis-Regel** für alle
+Rahmen (`kernel::layout::frame_aspect_bounds`): kein Orientierungswechsel, Crop
+höchstens 1,5× über das native Maß. `Weight` bleibt Flächenschlüssel, wirkt aber
+**weich** innerhalb dieser Grenzen. Das mittige Falzbild **wächst adaptiv**, wenn
+wenige Restbilder da sind (bis zur vollen Nutzhöhe), und die Regionen drumherum
+sind nicht mehr breit-flach. Details in Kapitel 3 / 3c und `docs/VALIDATION.md`
+L1.14. Betroffene Goldens (`layout_golden.json`, `minimal.data.mcf.xml`) wurden
+bewusst neu erzeugt.
+
 ---
 
 # 0. Setup & Arbeitsregeln — *vor* dem ersten Feature-Code
@@ -287,30 +296,30 @@ Projektdatei `*.foto.json` — leichtgewichtig, **keine Bildkopien** (Pfade + `m
   Foto-Fläche (Füllgrad, identisch zu Stufe B berechnet), Strafe für leere Seiten,
   1–8 Fotos/Seite, `min_slot_mm`. **Keine** Balance der Fotoanzahl mehr — Beschluss
   2026-12-03 (Größe vor Reihenfolge).
-- **Stufe B — bündige Zeilen** („Justified Rows", ein Zeilen-major-Slicing-Tree nach
-  Fan 2012 / `QLayout`): die Nutzfläche wird in Zeilen zerlegt, jede Zeile per DP in
-  Spalten. Eine Zeile füllt die nutzbare Breite exakt; alle ihre Rahmen teilen **Höhe und
-  Ober-/Unterkante**, zwischen Fotos und Zeilen liegt exakt `gap_mm`. **Zeilenhöhe ∝
-  Gewichtssumme der Zeile, Rahmenbreite ∝ Gewicht des einzelnen Fotos** ⇒ die Rahmenfläche
-  ist **pro Einzelblatt** proportional zu `Settings.ratios` (Groß ≈ 5× Klein), unabhängig
-  von Position und nativem Seitenverhältnis. Ein Blatt mit nur einem Foto füllt es
-  vollständig (L1.10); Stufe A balanciert die Gewichtssummen über die Seiten. Innerhalb einer Seite wird **stabil nach Gewicht absteigend**
+- **Stufe B — bündige, AR-harte Zeilen** („Justified Rows", ein Zeilen-major-
+  Slicing-Tree nach Fan 2012 / `QLayout`, reformiert 2026-12-06): die Nutzfläche wird
+  in Zeilen zerlegt; alle Rahmen einer Zeile teilen **Höhe und Ober-/Unterkante**,
+  zwischen Fotos und Zeilen liegt exakt `gap_mm`. **Harte Grenze zuerst:** für jeden
+  Rahmen gilt `frame_aspect_bounds(a)` — kein Orientierungswechsel, höchstens 1,5×
+  flacher/höher als das native Bild (AGENTS.md §2). **Dann Gewicht:** Zeilenhöhe ∝
+  Gewichtssumme der Zeile, Rahmenbreite ∝ Gewicht des einzelnen Fotos; die Breiten
+  werden per Wasserfüllung (λ-Bisektion) auf `[h·lo_i, h·hi_i]` geklemmt, damit die
+  Zeile ihre Breite exakt füllt **und** die AR-Grenze hält. Ein Blatt mit nur einem
+  Foto nutzt die volle Breite und so viel Höhe, wie die Grenze zulässt (≥ 90 %,
+  L1.10 angepasst). Innerhalb einer Seite wird **stabil nach Gewicht absteigend**
   sortiert: Reihenfolge bleibt nur als Tie-Break bei gleichen Gewichten (weich).
-  `cover_crop_uv` (SPEC-11/19) setzt dazu einen zentrierten, **nicht-destruktiven**
-  `<cutout>`-Ausschnitt, den man in dm später verschieben kann. **Kein Strecken**,
-  kein Mittelbalken, kein rechter Streifen; die Bilddaten bleiben vollständig in der
-  BLOB-Zeile (AGENTS.md §2).
-- Die Partition wird pro Zeilenanzahl per DP optimiert: minimiert wird die Abweichung des
-  Rahmen-Seitenverhältnisses vom nativen Bildverhältnis (möglichst wenig Crop), bei
-  Mindestbreite `min_slot_mm` pro Rahmen — das gruppiert ähnliche Größen, ohne die
-  Flächenzuordnung anzutasten. In die Gesamtkosten geht zusätzlich der Weißanteil
-  (`1 − Füllgrad`) ein (deterministisch, **kein GA/RNG**, reproduzierbare Golden-Tests).
-  **Beschluss 2026-12-03:** Gewichte sind wieder der primäre Flächenschlüssel, nicht mehr
-  nur eine weiche Präferenz. Die harte ±20 %-Flächenbindung war am 2026-12-01 entfernt
-  worden, weil sie ohne Crop-Viewport gleiche Flächen und damit versetzte, lückenhafte
-  Layouts erzwang; mit dem nicht-destruktiven `<cutout>` (Stufe B, M3b) lässt sich die
-  Flächenproportionalität **ohne** Lücken und ohne Strecken wiederherstellen. Siehe
-  `docs/VALIDATION.md` L1.7.
+  `cover_crop_uv` (SPEC-11/19) setzt den zentrierten, **nicht-destruktiven**
+  `<cutout>`-Ausschnitt. **Kein Strecken**, kein Mittelbalken; die Bilddaten bleiben
+  vollständig in der BLOB-Zeile.
+- Die Partition wird **vollständig enumeriert** (alle zusammenhängenden
+  Zeilen-Zerlegungen, ≤ 2⁷ = 128 Fälle bei ≤ 8 Fotos) und auf den **endgültigen**,
+  per Wasserfüllung bestimmten Zeilenhöhen bewertet: minimiert werden Crop-Abweichung,
+  Abweichung der Breite vom Gewicht, Weißanteil und Abweichung der Zeilenhöhe vom
+  Gewichtsziel. Deterministisch, **kein GA/RNG**, reproduzierbare Golden-Tests.
+  **Beschluss 2026-12-06:** Die strikte „Fläche ∝ Gewicht, unabhängig vom nativen
+  Seitenverhältnis" (2026-12-03) ist abgelöst — sie erzwang genau die invertierten,
+  flachen Rahmen aus dem Nutzerbefund. Gewicht bleibt sichtbar, wird aber von den
+  AR-Grenzen gedeckelt. Siehe `docs/VALIDATION.md` L1.7 / L1.14.
 - Debounce 80 ms über `PhotosAdded | WeightChanged | PageCountChanged | SectionsReordered | GapChanged`.
 
 ## 3c — Doppelseiten & Streifen über die Falz (M4)
@@ -333,13 +342,17 @@ gilt über Sektionsgrenzen hinweg (Nutzerbeschluss 2026-12-03); `preview`,
   Überschuss wird normal einsortiert). Das Bild liegt **mittig über der Falz**
   in **Spread-Koordinaten**: Breite = `Höhe × native Aspect Ratio` (ein 4:3-Foto
   bleibt 4:3, ein Panorama wird breiter), horizontal auf `x = W` zentriert,
-  vertikal zentriert; Höhe ≤ 50 % der Nutzfläche, Breite zwischen `W/4` und der
-  vollen Spread-Nutzbreite. **Kein Vollbreit-Zwang** — der Platz links/rechts
-  daneben wird mit Fotos **gefüllt** (Nutzerbeschluss 2026-12-04). Die zwei
-  Blätter des Spreads behalten ihre übrigen Fotos und werden per
-  `layout_in_rect` in bis zu drei Regionen **rund um das Bild** angeordnet
-  (oben, unten, links/rechts daneben; gewichtsdichte-balanciert verteilt,
-  global gewichtssortiert, kein Überlappen, `gap_mm` Abstand zum Bild).
+  vertikal zentriert; Breite zwischen `W/4` und der Spread-Nutzbreite.
+  **Kein Vollbreit-Zwang.** Die Höhe ist **adaptiv** (Beschluss 2026-12-06):
+  `1 − 0.5·min(1, Restbilder/6)` der Nutzhöhe — ohne Restbilder füllt das Bild
+  die ganze Nutzhöhe, mit ≥ 6 Restbildern bleibt es bei 50 %. So verschwinden die
+  langen weißen Streifen oben/unten, statt das Bild klein zu lassen. Die zwei
+  Blätter behalten ihre übrigen Fotos; pro Blatt entstehen **keine breit-flachen
+  Vollbreit-Regionen** mehr, sondern ein äußerer Streifen über die volle Nutzhöhe
+  sowie je ein kurzer Streifen ober-/unterhalb **nur im x-Bereich des Bildes**.
+  Zuerst bekommt jede Region ein Foto (schwerstes in die größte), der Rest wird
+  gewichtsdichte-balanciert verteilt; `layout_in_rect` ordnet AR-hart und
+  gewichtsproportional an (kein Überlappen, `gap_mm` Abstand zum Bild).
 - **Export:** der Streifen liegt als `<area>` auf dem **geraden Carrier** des
   Spreads (SPEC-08: alle Areas einer Doppelseite auf dem geraden `pagenr`),
   in Spread-Koordinaten ohne `x`-Offset — dieselbe nicht-destruktive

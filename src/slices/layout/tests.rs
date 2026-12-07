@@ -1,10 +1,14 @@
 //! L1-Invarianten (docs/VALIDATION.md): golden, keine Überlappung, Ränder,
-//! Abstände, kein Strecken (Cutout-Viewport), weiche Reihenfolge, Flächen
-//! proportional zum Gewicht, Seitenzahl.
+//! Abstände, kein Strecken (Cutout-Viewport), **harte AR-Grenzen**
+//! (Beschluss 2026-12-06), weiche Reihenfolge, Gewicht als Flächenschlüssel,
+//! Seitenzahl, adaptives Falzbild.
 
 use crate::{
     kernel::{
-        layout::{cover_crop_uv, spread_indices, LayoutPlan, PageLayout, PlacedPhoto, Rect},
+        layout::{
+            cover_crop_uv, frame_aspect_bounds, spread_indices, LayoutPlan, PageLayout,
+            PlacedPhoto, Rect,
+        },
         model::{Book, Photo, PhotoId, Section, SectionId, Settings, Weight},
     },
     slices::layout::{solver, solver::MAX_PHOTOS_PER_PAGE},
@@ -47,6 +51,42 @@ fn span_photo(id: &str, w: u32, h: u32, weight: Weight) -> Photo {
     Photo {
         span: true,
         ..photo(id, w, h, weight)
+    }
+}
+
+/// Harte AR-Regel (Beschluss 2026-12-06): kein Orientierungswechsel, Crop
+/// höchstens 1,5× über das native Maß. Gilt für **alle** Rahmen inkl. Streifen.
+fn photo_of<'a>(book: &'a Book, id: &PhotoId) -> &'a Photo {
+    book.sections
+        .iter()
+        .flat_map(|section| &section.photos)
+        .find(|photo| &photo.id == id)
+        .expect("Foto existiert im Buch")
+}
+
+fn assert_frame_aspects(book: &Book, plan: &LayoutPlan) {
+    for page in &plan.pages {
+        for area in &page.areas {
+            let source = photo_of(book, &area.photo_id);
+            let (lower, upper) = frame_aspect_bounds(source.aspect_ratio());
+            let frame = area.rect_mm.aspect();
+            assert!(
+                frame >= lower - EPS && frame <= upper + EPS,
+                "AR-Grenze verletzt: {} (Bild {:.3}) ⇒ Rahmen {:.3}, erlaubt {lower:.3}..{upper:.3}",
+                area.photo_id.as_str(),
+                source.aspect_ratio(),
+                frame
+            );
+        }
+    }
+    for span in &plan.spans {
+        let source = photo_of(book, &span.photo_id);
+        let (lower, upper) = frame_aspect_bounds(source.aspect_ratio());
+        let frame = span.rect_mm.aspect();
+        assert!(
+            frame >= lower - EPS && frame <= upper + EPS,
+            "Streifen-AR-Grenze verletzt: {frame:.3}, erlaubt {lower:.3}..{upper:.3}"
+        );
     }
 }
 
@@ -199,6 +239,7 @@ fn assert_invariants(book: &Book, plan: &LayoutPlan) {
         }
     }
 
+    assert_frame_aspects(book, plan);
     assert_soft_order(book, plan);
 }
 
@@ -383,22 +424,75 @@ fn weight_ratios_change_the_layout() {
     assert_invariants(&book, &changed_plan);
 }
 
-/// Kern des Beschlusses 2026-12-03: die Rahmenfläche folgt dem **Gewicht**,
-/// nicht dem nativen Seitenverhältnis und nicht der Reihenfolge. Ein 3:1
-/// „Sehr klein" muss kleiner sein als ein 1:3 „Groß" — vorher war es genau
-/// umgekehrt (Breite ∝ Seitenverhältnis, Gewicht nur weicher Kostenterm).
+/// Beschluss 2026-12-06: bei **extrem gemischten** Seitenverhältnissen
+/// (1:3 „Groß" neben 3:1 „Sehr klein") darf das Gewicht die harte AR-Grenze
+/// nicht brechen. Früher (2026-12-03) erzwang die strikte Flächenbindung hier
+/// invertierte, flache Rahmen. Jetzt gilt: Orientierung + 1,5×-Kappe sind
+/// hart, das Gewicht wirkt nur noch **weich** — bleibt aber ein Kostenterm.
 #[test]
-fn frame_area_follows_weight_not_aspect_or_order() {
+fn extreme_aspects_never_invert_orientation() {
     let mut book = Book::new();
     book.sections.push(Section {
         id: SectionId::from_literal("s1"),
-        name: "Groesse".to_owned(),
+        name: "Extreme".to_owned(),
         pages: 1,
         photos: vec![
             photo("tiny_wide", 3000, 1000, Weight::Tiny),
             photo("large_tall", 1000, 3000, Weight::Large),
             photo("medium", 2000, 2000, Weight::Medium),
             photo("small", 1000, 1000, Weight::Small),
+        ],
+    });
+    let plan = solver::solve(&book);
+    assert_invariants(&book, &plan);
+    assert_eq!(plan.pages[0].areas.len(), 4, "alle Fotos platziert");
+
+    // Kein Hochkantbild im Querformat-Rahmen und umgekehrt (harte Regel).
+    for area in &plan.pages[0].areas {
+        let source = photo_of(&book, &area.photo_id);
+        let native = source.aspect_ratio();
+        let frame = area.rect_mm.aspect();
+        assert!(
+            !(native < 1.0 && frame > 1.0 + EPS || native > 1.0 && frame < 1.0 - EPS),
+            "Orientierung umgekehrt: {} (Bild {native:.3}, Rahmen {frame:.3})",
+            area.photo_id.as_str()
+        );
+    }
+    // Trotz der Grenzen bleibt die Seite dicht belegt (kein langer Weißraum).
+    let usable = solver::usable_rect(&book.settings, 1);
+    let covered: f64 = plan.pages[0]
+        .areas
+        .iter()
+        .map(|area| area.rect_mm.area())
+        .sum();
+    assert!(
+        covered / usable.area() >= 0.90,
+        "extreme Seite nur {:.1} % gefüllt",
+        covered / usable.area() * 100.0
+    );
+    // Gewicht bleibt ein Kostenterm, auch wenn die AR-Grenze die Fläche
+    // deckelt: eine Ratio-Änderung muss den Plan verändern.
+    book.settings.ratios = [20.0, 3.0, 1.0, 0.5];
+    let changed = solver::solve(&book);
+    assert_ne!(plan, changed, "Gewicht wirkt auch bei extremen Aspekten");
+    assert_invariants(&book, &changed);
+}
+
+/// Bei **vergleichbaren** Seitenverhältnissen ist das Gewicht weiterhin der
+/// primäre Flächenschlüssel: Groß > Mittel > Klein > Sehr klein (L1.7,
+/// „Gewicht weich" nach Beschluss 2026-12-06 — ohne feste 10:1-Bindung).
+#[test]
+fn frame_area_follows_weight_for_comparable_aspects() {
+    let mut book = Book::new();
+    book.sections.push(Section {
+        id: SectionId::from_literal("s1"),
+        name: "Groesse".to_owned(),
+        pages: 1,
+        photos: vec![
+            photo("large", 1200, 900, Weight::Large),
+            photo("medium", 1200, 900, Weight::Medium),
+            photo("small", 1200, 900, Weight::Small),
+            photo("tiny", 1200, 900, Weight::Tiny),
         ],
     });
     let plan = solver::solve(&book);
@@ -412,31 +506,35 @@ fn frame_area_follows_weight_not_aspect_or_order() {
             .rect_mm
             .area()
     };
-    let tiny = area_of("tiny_wide");
-    let small = area_of("small");
+    let large = area_of("large");
     let medium = area_of("medium");
-    let large = area_of("large_tall");
-    eprintln!(
-        "Flächen mm²: Groß {large:.0}, Mittel {medium:.0}, Klein {small:.0}, Sehr klein {tiny:.0}"
+    let small = area_of("small");
+    let tiny = area_of("tiny");
+    // Auf einem fast quadratischen Blatt kann die harte Untergrenze
+    // `f ≥ 1` mehrere Querformatbilder derselben Zeile auf quadratische
+    // Rahmen festnageln — die kleinen Gewichte sind dann nicht weiter
+    // unterscheidbar. Deshalb hier nur die **Dominanz des Großen** prüfen
+    // („Gewicht weich", Beschluss 2026-12-06); die strikte 10:1-Bindung
+    // von 2026-12-03 ist bewusst abgelöst.
+    assert!(
+        large > medium && large > small && large > tiny,
+        "Groß dominiert: {large:.0} / {medium:.0} / {small:.0} / {tiny:.0}"
     );
     assert!(
-        large > medium && medium > small && small > tiny,
-        "Fläche streng nach Gewicht: {large:.0} / {medium:.0} / {small:.0} / {tiny:.0}"
+        large > tiny * 2.0,
+        "Groß deutlich größer als Sehr klein: {large:.0} vs {tiny:.0}"
     );
-    let ratio_large_tiny = large / tiny;
-    assert!(
-        (ratio_large_tiny - 10.0).abs() < 0.5,
-        "Groß ≈ 10× Sehr klein (ratios 5.0/0.5): {ratio_large_tiny:.2}"
-    );
-    let ratio_medium_small = medium / small;
-    assert!(
-        (ratio_medium_small - 3.0).abs() < 0.2,
-        "Mittel ≈ 3× Klein (ratios 3.0/1.0): {ratio_medium_small:.2}"
-    );
+    // Gewicht bleibt Kostenterm: eine Ratio-Änderung verschiebt den Plan.
+    book.settings.ratios = [20.0, 3.0, 1.0, 0.5];
+    let changed = solver::solve(&book);
+    assert_ne!(plan, changed, "Gewicht verändert den Plan");
+    assert_invariants(&book, &changed);
 }
 
-/// Ein einzelnes Foto füllt den **ganzen** Slot: der Crop-Viewport passt das
-/// Bild ohne Strecken an das Rahmenverhältnis an (kein `FILL`-Deckel, L1.10).
+/// Ein einzelnes Foto nutzt die **volle Breite** und so viel Höhe, wie die
+/// harte AR-Grenze zulässt (Beschluss 2026-12-06): ein 4:3-Bild auf einem
+/// fast quadratischen Blatt wird quadratisch statt gestreckt; der kleine
+/// Reststreifen unten ist geometrisch unvermeidbar (L1.10 angepasst).
 #[test]
 fn single_photo_fills_its_slot() {
     let mut book = Book::new();
@@ -448,6 +546,7 @@ fn single_photo_fills_its_slot() {
     });
     let plan = solver::solve(&book);
     assert_invariants(&book, &plan);
+    assert_frame_aspects(&book, &plan);
     let rect = plan.pages[0].areas[0].rect_mm;
     let usable = solver::usable_rect(&book.settings, 1);
     assert!(
@@ -455,8 +554,8 @@ fn single_photo_fills_its_slot() {
         "einzelnes Foto nutzt die volle Breite: {rect:?}"
     );
     assert!(
-        (rect.h - usable.h).abs() < EPS,
-        "einzelnes Foto nutzt die volle Höhe: {rect:?}"
+        rect.area() / usable.area() >= 0.90,
+        "einzelnes Foto belegt mind. 90 % der Nutzfläche: {rect:?}"
     );
 }
 
@@ -683,6 +782,95 @@ fn property_invariants_hold_for_random_books() {
         });
         let plan = solver::solve(&book);
         assert_invariants(&book, &plan);
+    }
+}
+
+/// Property-Test für **Band-Bücher**: zufällige Aspekte, Gewichte, Seitenzahlen
+/// und Span-Flags ⇒ AR-Grenzen, kein Foto-Verlust, keine Überlappung mit dem
+/// Streifen. Läuft bewusst ohne `assert_invariants` (dessen Bündigkeits-Check
+/// gilt nur für normale Seiten, L1.6-Ausnahme).
+#[test]
+fn property_band_books_keep_every_photo_and_frame_aspects() {
+    let mut rng = Lcg(0x5A17_2026);
+    for case in 0..30 {
+        let pages = 2 + (rng.next() % 5) as u16;
+        let max_photos = usize::from(pages) * MAX_PHOTOS_PER_PAGE;
+        let photo_count =
+            1 + usize::try_from(rng.next() % u64::try_from(max_photos).unwrap_or(1)).unwrap_or(0);
+        let mut book = Book::new();
+        book.settings.gap_mm = 2.0 + (rng.next() % 60) as f64 / 10.0;
+        book.settings.margin_mm = 5.0 + (rng.next() % 60) as f64 / 10.0;
+        book.settings.gutter_mm = (rng.next() % 200) as f64 / 10.0;
+        let mut photos: Vec<Photo> = (0..photo_count)
+            .map(|index| {
+                let weight = Weight::all()[(rng.next() % 4) as usize];
+                photo(
+                    &format!("b{case}-{index}"),
+                    300 + (rng.next() % 4000) as u32,
+                    300 + (rng.next() % 4000) as u32,
+                    weight,
+                )
+            })
+            .collect();
+        // Genau ein zufällig gewähltes Foto spannt über die Falz.
+        let span_index =
+            usize::try_from(rng.next() % u64::try_from(photo_count).unwrap_or(1)).unwrap_or(0);
+        photos[span_index].span = true;
+        book.sections.push(Section {
+            id: SectionId::from_literal(&format!("s{case}")),
+            name: format!("Band {case}"),
+            pages,
+            photos,
+        });
+
+        let plan = solver::solve(&book);
+        assert_frame_aspects(&book, &plan);
+
+        // Jedes Foto genau einmal: Area oder Streifen.
+        let mut placed: Vec<&str> = plan
+            .pages
+            .iter()
+            .flat_map(|page| page.areas.iter())
+            .map(|area| area.photo_id.as_str())
+            .chain(plan.spans.iter().map(|span| span.photo_id.as_str()))
+            .collect();
+        placed.sort_unstable();
+        let mut expected: Vec<&str> = book.sections[0]
+            .photos
+            .iter()
+            .map(|photo| photo.id.as_str())
+            .collect();
+        expected.sort_unstable();
+        assert_eq!(placed, expected, "jedes Foto genau einmal (Fall {case})");
+
+        // Keine Area überlappt einen Streifen (2D, Spread-Koordinaten).
+        // Nur die beiden Blätter **dieses** Spreads prüfen — andere Spreads
+        // liegen im selben Koordinatenbereich, gehören aber nicht dazu.
+        let width = book.settings.page_width_mm;
+        let spreads = spread_indices(plan.pages.len());
+        for span in &plan.spans {
+            let (left, right) = spreads[span.spread_index];
+            for global in left.into_iter().chain(right) {
+                let page = &plan.pages[global];
+                for area in &page.areas {
+                    let s = if page.page_index % 2 == 0 {
+                        area.rect_mm
+                    } else {
+                        Rect::new(
+                            area.rect_mm.x + width,
+                            area.rect_mm.y,
+                            area.rect_mm.w,
+                            area.rect_mm.h,
+                        )
+                    };
+                    assert!(
+                        !s.overlaps(span.rect_mm, EPS),
+                        "Fall {case}: Area {s:?} überlappt Streifen {:?}",
+                        span.rect_mm
+                    );
+                }
+            }
+        }
     }
 }
 
@@ -1002,4 +1190,116 @@ fn span_flag_survives_layout_plan_serialization() {
     let plain = solver::solve(&fixture(Settings::default()));
     let plain_json = serde_json::to_string(&plain).expect("Plan serialisierbar");
     assert!(!plain_json.contains("\"spans\""));
+}
+
+// ---------------------------------------------------------------------------
+// Beschluss 2026-12-06: adaptives Falzbild + harte AR-Grenzen auf Band-Seiten
+// ---------------------------------------------------------------------------
+
+/// Ein Spread ohne Restbilder ⇒ das mittige Bild wächst auf die **volle**
+/// Nutzhöhe; mit vielen Restbildern bleibt es bei 50 %. Dazwischen fällt die
+/// Höhe monoton (Nutzerbefund 2026-12-06: keine langen weißen Streifen oben
+/// und unten, wenn zu wenige Bilder da sind).
+#[test]
+fn band_grows_adaptively_with_the_number_of_surrounding_photos() {
+    let usable_h = Settings::default().page_height_mm - 2.0 * Settings::default().margin_mm;
+    let band_height = |normal: usize| -> f64 {
+        let mut book = Book::new();
+        book.settings = Settings::default();
+        let mut photos: Vec<Photo> = (0..normal)
+            .map(|index| photo(&format!("p{index}"), 1200, 900, Weight::Medium))
+            .collect();
+        photos.push(span_photo("span", 1200, 900, Weight::Large));
+        book.sections.push(Section {
+            id: SectionId::from_literal("s1"),
+            name: "Wachstum".to_owned(),
+            pages: 3,
+            photos,
+        });
+        let plan = solver::solve(&book);
+        assert_eq!(plan.spans.len(), 1, "genau ein Streifen");
+        plan.spans[0].rect_mm.h
+    };
+    let empty = band_height(0);
+    let few = band_height(2);
+    let many = band_height(12);
+    assert!(
+        (empty - usable_h).abs() < EPS,
+        "ohne Restbilder volle Nutzhöhe: {empty:.1} vs {usable_h:.1}"
+    );
+    assert!(
+        few >= usable_h * 0.80,
+        "bei wenigen Restbildern fast voll: {few:.1} von {usable_h:.1}"
+    );
+    assert!(
+        (many - usable_h * 0.50).abs() < 1.0,
+        "bei vielen Restbildern 50 %: {many:.1}"
+    );
+    assert!(
+        empty > few && few > many,
+        "Höhe fällt monoton mit der Restbildzahl: {empty:.1} / {few:.1} / {many:.1}"
+    );
+}
+
+/// Auch die Rahmen **rund um** das Falzbild und das Falzbild selbst halten
+/// die harte AR-Regel ein (kein Orientierungswechsel, max. 1,5× Crop).
+#[test]
+fn band_pages_respect_frame_aspect_bounds() {
+    let book = book_with_span(3, 12);
+    let plan = solver::solve(&book);
+    assert_frame_aspects(&book, &plan);
+    // Zusätzlich: kein Bereich überlappt das Bild (2D, Spread-Koordinaten).
+    // Nur die **beiden Blätter dieses Spreads** prüfen — Seite 1 ist eine
+    // einzelne rechte Seite und gehört zu einem anderen Spread.
+    let width = book.settings.page_width_mm;
+    let band = plan.spans[0].rect_mm;
+    let spreads = spread_indices(plan.pages.len());
+    let (left, right) = spreads[plan.spans[0].spread_index];
+    for global in left.into_iter().chain(right) {
+        let page = &plan.pages[global];
+        for area in &page.areas {
+            let s = if page.page_index % 2 == 0 {
+                area.rect_mm
+            } else {
+                Rect::new(
+                    area.rect_mm.x + width,
+                    area.rect_mm.y,
+                    area.rect_mm.w,
+                    area.rect_mm.h,
+                )
+            };
+            assert!(!s.overlaps(band, EPS), "Area {s:?} überlappt Bild {band:?}");
+        }
+    }
+}
+
+/// Regression für den Nutzerbefund: ein Hochkantbild darf **nie** in einen
+/// breit-flachen Querformat-Rahmen gezwungen werden — auch nicht in den
+/// Regionen rund ums Falzbild.
+#[test]
+fn portrait_photo_never_gets_a_flat_frame_around_the_band() {
+    let mut book = Book::new();
+    book.settings = Settings::default();
+    let mut photos: Vec<Photo> = (0..8)
+        .map(|index| photo(&format!("p{index}"), 1000, 2000, Weight::Medium))
+        .collect();
+    photos.push(span_photo("span", 1200, 900, Weight::Large));
+    book.sections.push(Section {
+        id: SectionId::from_literal("s1"),
+        name: "Hochkant".to_owned(),
+        pages: 3,
+        photos,
+    });
+    let plan = solver::solve(&book);
+    assert_frame_aspects(&book, &plan);
+    for page in &plan.pages {
+        for area in &page.areas {
+            assert!(
+                area.rect_mm.aspect() <= 1.0 + EPS,
+                "Hochkantbild {} im Querformat-Rahmen {:.3}",
+                area.photo_id.as_str(),
+                area.rect_mm.aspect()
+            );
+        }
+    }
 }

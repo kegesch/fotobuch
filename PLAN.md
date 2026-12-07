@@ -30,6 +30,18 @@ sind nicht mehr breit-flach. Details in Kapitel 3 / 3c und `docs/VALIDATION.md`
 L1.14. Betroffene Goldens (`layout_golden.json`, `minimal.data.mcf.xml`) wurden
 bewusst neu erzeugt.
 
+**Neu (2026-12-07, M5 — Immich-Quelle):** Als **zusätzliche** Option zu
+„Ordner öffnen…" kann ein Album aus einer selbst gehosteten Immich-Instanz
+geöffnet werden (ausdrückliche Nutzer-Freigabe für die Scope-Erweiterung).
+Neuer Slice `src/slices/immich/` mit `ui.rs · client.rs · use_case.rs ·
+store.rs · mod.rs · tests.rs`. Ablauf: Basis-URL + API-Key in eigener
+Config-Datei → `GET /api/albums` → Album wählen → `GET /api/albums/{id}` →
+Bild-Assets (`type == "IMAGE"`, unterstützte MIME-Typen) per
+`GET /api/assets/{id}/original` **einmalig** in einen lokalen Snapshot-Cache →
+`main.rs` ruft `photos::use_case::open_folder` auf das Verzeichnis. **Keine**
+Änderung an `Photo`, am `*.foto.json`, an EXIF/Thumbnails/DnD oder am
+`.mcfx`-Export. Details: [`AGENTS.md`](AGENTS.md) §1/§8.
+
 ---
 
 # 0. Setup & Arbeitsregeln — *vor* dem ersten Feature-Code
@@ -459,6 +471,7 @@ Die **Bestellung bleibt in der dm-Software** — unsere App liefert nur die Date
 | `.mcfx` | `rusqlite` (bundled) |
 | `data.mcf` | `xmltree` (preserve-and-replace, nicht neu generieren) |
 | Bilder | `image`, `exif` |
+| Immich-Quelle (M5) | `ureq` (blocking, `native-tls`) |
 | Parallel | `rayon` + `mpsc` |
 | Projekt / Fehler | `serde` + `serde_json`, `anyhow` / `thiserror` |
 
@@ -479,6 +492,7 @@ Dependencies werden **Slice für Slice** hinzugefügt — nie im Voraus. Vor jed
 | **M3b** | CEWE-Export | 1 Foto → `.mcfx` → Vollbuch; Preserve-and-Replace | L0 + **L2** + Oracle | ⚠️ L2 grün; Oracle `nicht verfügbar`; L3 offen ⇒ **nicht „dm-kompatibel"** |
 | **M4** | Politur | Settings (inkl. `gutter_mm`), Thumbcache, DPI-Warnungen, Undo/Redo | L0 | ✅ umgesetzt, L0 grün |
 | **M4+** | Doppelseiten & Streifen | Globale Spread-Paarung (Seite 1 rechts), einheitliche Vorschau, `Photo.span` → `LayoutPlan.spans`, Streifen-Export | L0 + L1 + L2 | ✅ umgesetzt, L0/L1/L2 grün |
+| **M5** | **Immich-Quelle** | Album live per REST öffnen, Snapshot-Cache, eigene Config-Datei, lokaler HTTP-Mock als Test | L0 | ✅ umgesetzt (Beschluss 2026-12-07) |
 
 M3a ist die direkte Konsequenz aus „Einzelblatt + nur `.mcfx`": ohne `.mcf`-Zwischenschritt und
 ohne QLayout fehlt uns jede zweite Instanz für die Seitenzuordnung — also bauen wir sie uns selbst.
@@ -492,7 +506,10 @@ Ein halber Tag, verhindert aber den Klassiker „alle Bilder kleben auf der link
 - Ein festes dm-Produkt-Template für v1.
 - `Sehr klein` darf ~2 cm klein werden; `min_slot_mm` verhindert Unsinn.
 - **Nicht im Scope:** `.mcf`/`.xmcf`-Legacy-Export, PDF-Export, QLayout-Interop, Mehrere Produkte,
-  Undo-History bis M4, Bestell-API.
+  Undo-History bis M4, **dm-Bestell-API**. Die **Immich-REST-API als Bildquelle** ist seit
+  2026-12-07 bewusst **im Scope** (M5); sie ist keine Bestell-API und berührt den Export nicht.
+- Ebenfalls nicht im Scope (M5): dauernde Synchronisation, Proxy-Konfiguration, Videos/HEIC/RAW
+  und das Speichern von Bildbytes im `*.foto.json`.
 
 ---
 

@@ -2,6 +2,7 @@
 //! importiert ausschließlich `kernel` sowie externe Crates — nie einen anderen Slice.
 
 pub mod export_cewe;
+pub mod immich;
 pub mod layout;
 pub mod photos;
 pub mod preview;

@@ -50,6 +50,27 @@ Projekt?" ist daher für einen Agenten nicht direkt prüfbar. Ersatz: `cewe2pdf`
 Headless-Reader (L2) plus eine Kalibrierungs-Probe mit eingecheckter Beweisdatei (L3).
 Details: [`docs/VALIDATION.md`](docs/VALIDATION.md).
 
+## Immich-Album als Bildquelle (M5)
+
+In der linken Leiste steht neben „Ordner öffnen…" der aufklappbare Bereich
+**„Immich-Album öffnen"**. Dort einmalig die Basis-URL der eigenen Instanz
+(z. B. `https://immich.example.com`, ohne `/api`) und einen API-Key mit
+`album.read`, `asset.read`, `asset.download` eintragen und speichern. Danach
+„Alben laden" → Album wählen → „Album öffnen". Die Originale werden **einmalig**
+in einen lokalen Cache geladen und erscheinen in derselben Bilder-Ablage wie ein
+lokaler Ordner; von dort per Drag & Drop in die Sektionen ziehen.
+
+- Zugangsdaten liegen **im Klartext** in `%APPDATA%\fotobuch\immich.json`
+  (bzw. `XDG_CONFIG_HOME`), **nie** im `*.foto.json`. Die Datei ist wie ein
+  Passwort zu behandeln.
+- Der Cache (`%LOCALAPPDATA%\fotobuch\immich` bzw. `XDG_CACHE_HOME`) **nicht
+  löschen**, solange gespeicherte Projekte Pfade dorthin enthalten — das
+  `*.foto.json` speichert wie bei lokalen Ordnern nur Pfade, keine Bildkopien.
+- Unterstützt werden JPEG/PNG/WebP/GIF/BMP/TIFF; Videos, HEIC und RAW werden
+  übersprungen. HTTPS nutzt den OS-Trust-Store (eigene CA möglich).
+- Proxy-Umgebungsvariablen werden ignoriert; es gibt keine dauernde
+  Synchronisation (bewusst ein Snapshot pro Öffnen).
+
 ## Lizenz
 
 MIT OR Apache-2.0. **AGPL/GPL-Code wird bewusst nicht übernommen** — `EddyXorb/fotobuch`

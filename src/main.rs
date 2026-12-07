@@ -1,7 +1,8 @@
 //! Composition Root: eframe-App, Slice-Registry und Event-Bus (`VecDeque`).
 //!
 //! Layout der Oberfläche (Nutzervorgabe):
-//! * **links** (`SidePanel`): ausschließlich die Bilder-Ablage (`photos`).
+//! * **links** (`SidePanel`): die Bilder-Ablage (`photos`) und darüber die
+//!   aufklappbare Immich-Quelle (`immich`) als zweite Bildquelle.
 //! * **Mitte** (`CentralPanel`): kompakte Sektions-Editierleiste (Kopf,
 //!   Drag&Drop-Ziel, „+ Sektion") und darunter die einheitliche, globale
 //!   Doppelseiten-Vorschau (`board`); Klick auf ein Bild öffnet die Bildoptionen.
@@ -19,7 +20,9 @@ use fotobuch::{
         model::{PhotoId, SectionId},
         state::AppState,
     },
-    slices::{export_cewe, layout, photos, preview, project, sections, settings, spans, weights},
+    slices::{
+        export_cewe, immich, layout, photos, preview, project, sections, settings, spans, weights,
+    },
 };
 
 /// Die App: gemeinsamer State, Event-Queue und UI-Zustände der Slices.
@@ -29,6 +32,7 @@ struct App {
     events: VecDeque<Event>,
     project_ui: project::ui::UiState,
     photos_ui: photos::ui::UiState,
+    immich_ui: immich::ui::UiState,
     preview_ui: preview::ui::UiState,
     show_settings: bool,
     show_export: bool,
@@ -114,6 +118,36 @@ impl eframe::App for App {
             }
         }
 
+        // Immich-Slice: der Slice liefert nur `Outcome`s, die Verdrahtung mit
+        // der Bilder-Ablage bleibt bewusst hier in der Composition Root.
+        for outcome in self.immich_ui.poll() {
+            match outcome {
+                immich::use_case::Outcome::Info(message) => {
+                    self.events.push_back(Event::Notify(message));
+                }
+                immich::use_case::Outcome::Failure(message) => {
+                    self.events.push_back(Event::Error(message));
+                }
+                immich::use_case::Outcome::AlbumReady {
+                    dir,
+                    album_name,
+                    skipped,
+                } => match photos::use_case::open_folder(&mut self.photos_ui, &self.state, &dir) {
+                    Ok(loaded) => {
+                        let hint = if skipped > 0 {
+                            format!(" ({skipped} übersprungen)")
+                        } else {
+                            String::new()
+                        };
+                        self.events.push_back(Event::Notify(format!(
+                            "{loaded} Bilder aus Immich-Album „{album_name}“ geladen{hint}"
+                        )));
+                    }
+                    Err(error) => self.events.push_back(Event::Error(error)),
+                },
+            }
+        }
+
         self.drain_events();
         layout::use_case::tick(&self.state, &mut self.events);
         self.drain_events();
@@ -142,6 +176,7 @@ impl eframe::App for App {
             .max_width(480.0)
             .resizable(true)
             .show(ctx, |ui| {
+                immich::ui::ui(ui, &mut self.immich_ui);
                 photos::ui::ui(ui, &self.state, &mut self.events, &mut self.photos_ui);
             });
 

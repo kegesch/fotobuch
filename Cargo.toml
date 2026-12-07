@@ -34,6 +34,12 @@ image = "0.25"
 # Stand M3 (Probe/Export): SQLite-Container + XML-DOM + TOML-Vertrag.
 rusqlite = { version = "0.43", features = ["bundled"] }
 xmltree = "0.12"
+# Immich-Quelle (Slice `immich`): blocking HTTP(S)-Client, bewusst KEIN
+# Async-Framework (AGENTS.md §3.6). TLS ueber den OS-Trust-Store
+# (Windows: SChannel, Linux: OpenSSL) - praktisch fuer selbst gehostete
+# Instanzen mit eigener CA, und ohne aws-lc-rs/cmake-C-Build.
+# Vor dem Hinzufuegen: `cargo deny check` (Lizenzen/Advisories/Sources).
+ureq = { version = "3", default-features = false, features = ["native-tls"] }
 
 [dev-dependencies]
 # Nur für `tests/probe_consistency.rs` (L3-Vertrag), nicht zur Laufzeit.

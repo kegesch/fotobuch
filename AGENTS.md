@@ -19,6 +19,16 @@ Sektionen) → Seitenanzahl pro Sektion → Gewicht pro Bild (`Groß / Mittel / 
 Architektur: **Vertical Slice Architecture**. Entscheidungen: Einzelblatt als Seiteneinheit,
 nur `.mcfx`, egui, neue App (MIT/Apache-2.0).
 
+**Zusätzliche Bildquelle (Beschluss 2026-12-07, ausdrückliche Nutzer-Freigabe):** Neben
+„Ordner öffnen…" kann ein Album aus einer selbst gehosteten **Immich**-Instanz per REST
+(`x-api-key`) geöffnet werden. Der Slice `slices/immich/` lädt die Originale **einmalig**
+in einen lokalen Cache; `main.rs` übergibt das Verzeichnis an
+`photos::use_case::open_folder`. Damit bleiben `kernel::model::Photo`, `*.foto.json`,
+EXIF, Thumbnails, Drag & Drop und der `.mcfx`-BLOB-Export **unverändert** (kein neues
+Layout-Modell, keine Bilddaten im Projekt-JSON). Zugangsdaten liegen in einer eigenen
+Config-Datei, **nie** im Buchprojekt. Es wird nur die dokumentierte REST-API benutzt —
+**kein** Immich-Code und keine Immich-Dependency (AGPL-3.0, siehe §8).
+
 ## 2. Harte Verben — NIEMALS tun
 
 - ❌ **Kein Strecken und kein destruktives Cropping.** Fotos werden nie verzerrt und die
@@ -206,6 +216,17 @@ Abnahme", **nie** in ein automatisiertes „Done" aufnehmen.
   Begründung** in `deny.toml` → `[advisories].ignore`, nicht als pauschales Abschalten.
   Bei jedem Dependency-Update Liste prüfen und obsolet gewordene Einträge entfernen.
   Ein Major-Upgrade von egui/rfd/zbus bleibt ein eigener Task.
+- **Begründete Ergänzung (2026-12-07, Slice `immich`):** `ureq` 3 (MIT/Apache-2.0),
+  `default-features = false`, Feature `native-tls`. Begründung: blocking HTTP-Client
+  **ohne Async-Framework** (§3.6), TLS über den OS-Trust-Store (Windows: SChannel,
+  Linux: OpenSSL) — wichtig für selbst gehostete Instanzen mit eigener CA; vermeidet
+  den `aws-lc-rs`/`cmake`-C-Build der `rustls`-Variante. Vor dem Hinzufügen lief
+  `cargo deny check`; einzige neue Lizenz ist **`CDLA-Permissive-2.0`**
+  (`webpki-root-certs`, permissive Linux-Foundation-Lizenz, **kein** Copyleft,
+  **kein** AGPL/GPL), einzeln in `deny.toml` gelistet. `ureq` liest bewusst **keine**
+  Proxy-Env-Variablen (direkte Verbindung zur eigenen Instanz, deterministische Tests).
+  Die REST-API von Immich (AGPL-3.0) wird nur **von außen** angesprochen — analog zum
+  externen `cewe2pdf`-Orakel, also ohne AGPL-Code oder -Dependency im Repo.
 - Templates, `*.foto.json`, generierte `.mcfx`/PDFs und `target/` sind in `.gitignore`.
 
 ## 9. Meilenstein-Regeln

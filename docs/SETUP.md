@@ -78,6 +78,11 @@ gcc --version
 rustup show          # active toolchain: stable-x86_64-pc-windows-gnu
 ```
 
+**Linux (seit M5, Immich-Quelle):** `ureq` nutzt dort OpenSSL statt SChannel.
+Für `cargo build` / L0 werden die OpenSSL-Entwicklungsheader (`libssl-dev`
+bzw. `openssl-devel`) und `pkg-config` benötigt. Auf Windows (SChannel) ist
+nichts Zusätzliches nötig.
+
 ## 3. `cargo-deny` (L0-Lizenzcheck)
 
 ```powershell

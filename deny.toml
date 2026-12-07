@@ -48,6 +48,11 @@ allow = [
     "OFL-1.1",
     "Ubuntu-font-1.0",
     "NCSA",
+    # CDLA-Permissive-2.0 (2026-12-07, Slice `immich`): `webpki-root-certs`
+    # via `ureq`/`native-tls`. Permissive Lizenz der Linux Foundation, kein
+    # Copyleft, kein AGPL/GPL; bewusst einzeln gelistet statt pauschal erlaubt.
+    # Begruendung siehe AGENTS.md §8.
+    "CDLA-Permissive-2.0",
 ]
 exceptions = []
 

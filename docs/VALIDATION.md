@@ -52,6 +52,11 @@ cargo deny check
 - `cargo test` enthält `tests/slice_boundaries.rs`: scannt `src/slices/**/*.rs` und schlägt fehl
   bei `use crate::slices::<anderer_slice>::`.
 - Alle vier müssen Exit 0 liefern. **Ein roter Check blockiert jeden Commit.**
+- Der Slice `immich` testet HTTP gegen einen lokalen `TcpListener`-Mock
+  (`src/slices/immich/tests.rs`): **kein** Zugriff auf eine echte Immich-Instanz
+  in `cargo test`. Ob ein konkretes Album in der eigenen Instanz erreichbar ist
+  und die API-Key-Rechte stimmen, ist **L4 / menschliche Abnahme** und wird nie
+  als automatisiert „bestanden" gemeldet.
 
 ## L1 — Layout & Preview
 

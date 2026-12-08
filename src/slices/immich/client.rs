@@ -198,6 +198,44 @@ pub fn asset_extension(asset: &Asset) -> Option<&'static str> {
     )
 }
 
+/// Welche von Immich erzeugte Vorschau angefragt wird.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PreviewSize {
+    /// Kleines `WebP` für die Seitenleiste (≈250 px, sehr schnell).
+    Sidebar,
+    /// Großes JPEG für HEIC/RAW/AVIF als Finalbild (hier 1920×1440).
+    Full,
+}
+
+impl PreviewSize {
+    const fn query(self) -> &'static str {
+        match self {
+            Self::Sidebar => "thumbnail",
+            Self::Full => "preview",
+        }
+    }
+}
+
+/// Endung der Cache-Datei für ein Asset.
+///
+/// Bei Formaten, die der `image`-Decoder lesen kann, ist das die
+/// Original-Endung: das Nachladen ersetzt die Vorschau durch die
+/// **unveränderten Original-Bytes**. Bei HEIC/HEIF/RAW/AVIF ist die finale
+/// Datei immer ein JPEG — Immichs `thumbnail?size=preview` liefert bereits
+/// ein vollständiges, nicht beschnittenes JPEG (Konvertierung auf dem Server).
+/// So passt die Endung immer zum Inhalt (`page_mapper` prüft Magic Bytes).
+#[must_use]
+pub fn cache_extension(asset: &Asset) -> &'static str {
+    asset_extension(asset).unwrap_or("jpg")
+}
+
+/// true ⇒ beim Drop `/original` nachladen; false ⇒ HEIC/RAW/AVIF, dort ist
+/// Immichs großes Preview-JPEG bereits das konvertierte Finalbild.
+#[must_use]
+pub fn needs_original(asset: &Asset) -> bool {
+    asset_extension(asset).is_some()
+}
+
 fn extension_for_mime(mime: &str) -> Option<&'static str> {
     match mime.trim().to_ascii_lowercase().as_str() {
         "image/jpeg" | "image/jpg" => Some("jpg"),
@@ -527,6 +565,26 @@ fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
     era * 146_097 + doe - 719_468
 }
 
+/// `GET /api/assets/{id}/thumbnail?size=…` — Bytes in eine Cache-Datei.
+///
+/// `Sidebar` (~250 px `WebP`) für die Ablage, `Full` (JPEG) als bereits
+/// konvertiertes Finalbild für HEIC/RAW/AVIF. Der `size`-Wert kommt aus
+/// `PreviewSize`, ist also nie nutzergesteuert (kein URL-Injection-Pfad).
+pub fn download_preview(
+    config: &ImmichConfig,
+    asset_id: &str,
+    size: PreviewSize,
+    destination: &Path,
+) -> Result<(), ClientError> {
+    let id = path_segment(asset_id)?;
+    fetch_to_file(
+        config,
+        &format!("/api/assets/{id}/thumbnail?size={}", size.query()),
+        "image/*",
+        destination,
+    )
+}
+
 /// `GET /api/assets/{id}/original` — vollständige Bytes in eine Cache-Datei.
 ///
 /// Die Datei bleibt vollständig erhalten (AGENTS.md §2): der `.mcfx`-Export
@@ -537,12 +595,21 @@ pub fn download_original(
     destination: &Path,
 ) -> Result<(), ClientError> {
     let id = path_segment(asset_id)?;
-    let mut reader = request(
+    fetch_to_file(
         config,
         &format!("/api/assets/{id}/original"),
         "application/octet-stream",
-    )?
-    .into_reader();
+        destination,
+    )
+}
+
+fn fetch_to_file(
+    config: &ImmichConfig,
+    path: &str,
+    accept: &str,
+    destination: &Path,
+) -> Result<(), ClientError> {
+    let mut reader = request(config, path, accept)?.into_reader();
     let mut file = fs::File::create(destination)?;
     std::io::copy(&mut reader, &mut file)?;
     Ok(())

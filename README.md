@@ -56,10 +56,21 @@ In der linken Leiste steht neben „Ordner öffnen…" der aufklappbare Bereich
 **„Immich-Album öffnen"**. Dort einmalig die Basis-URL der eigenen Instanz
 (z. B. `http://umbrel.local:2283`, ohne `/api`; ohne Schema wird `http://`
 angenommen) und einen API-Key eintragen. Danach „Alben laden" → Album wählen →
-„Album öffnen". Die Originale werden **einmalig** in einen lokalen Cache geladen
-und erscheinen in derselben Bilder-Ablage wie ein lokaler Ordner; von dort per
-Drag & Drop in die Sektionen ziehen. Während des Ladens zeigt die Statuszeile
-`n/m Bilder geladen …`; vier Threads laden parallel.
+„Album öffnen". Die Ablage lädt zunächst **nur kleine Vorschaubilder** für
+alle Bilder des Albums — schnell und speicherschonend. **Erst beim Ablegen in
+eine Sektion** wird das Original nachgeladen; die Datei wird dabei am selben
+Pfad atomar ersetzt, damit `*.foto.json` und der `.mcfx`-Export unverändert
+gültig bleiben. Während des Ladens zeigt die Statuszeile `n/m Vorschaubilder
+geladen …`; vier Threads laden parallel.
+
+**HEIC/HEIF/RAW/AVIF** erscheinen jetzt ebenfalls: Immich liefert dafür bereits
+ein vollständiges, nicht beschnittenes JPEG (`thumbnail?size=preview`, auf der
+Testinstanz **1440×1920** bzw. **1920×1440**). Das ist die serverseitige
+„HEIC → JPG"-Konvertierung — **kein** lokaler Decoder, **keine** neue
+C-Dependency. Für sehr große Rahmen kann diese Auflösung eine
+dm-Auflösungswarnung bedeuten (**L4 / menschliche Abnahme**); eine echte
+Konvertierung in voller Auflösung wäre ein eigener Beschluss. Videos bleiben
+außen vor.
 
 **Der API-Key braucht zwingend `album.read`, `asset.read` und
 `asset.download`.** Ohne `asset.download` antwortet Immich beim Original-Download
@@ -76,22 +87,22 @@ als klare Fehlermeldung an (verifiziert gegen Immich 3.4.2).
 - **Immich v3:** `GET /api/albums/{id}` liefert seit v3 kein `assets`-Feld mehr;
   die App nutzt paginiert `POST /api/search/metadata` mit `albumIds` und hält
   den Inline-Pfad für v2 als Fallback vor.
-- **Weniger Bilder als im Album erwartet:** `assetCount` zählt auch Videos.
-  Die Statuszeile meldet nach dem Laden `n von m Bild-Assets` und nennt
-  übersprungene Formate getrennt aus. Beispiel (verifiziert 2026-12-08,
-  Album „JGA", `assetCount=286`): 279 Bild-Assets + 8 Videos, davon
-  **167 HEIC** und **112 JPEG** → es erscheinen genau 112 Bilder. HEIC/RAW
-  werden bewusst übersprungen, weil der `image`-Decoder sie nicht lesen kann
-  und der `.mcfx`-Export JPEG/PNG-BLOBs braucht.
+- **Bilderzahl:** `assetCount` zählt auch Videos und weicht daher leicht ab.
+  Beispiel (verifiziert 2026-12-08, Album „JGA", `assetCount=286`):
+  **279 Bild-Assets + 8 Videos**, davon 167 HEIC und 112 JPEG. Seit dem
+  Lazy-Loading erscheinen **alle 279** in der Ablage (früher nur die 112
+  JPEG). Die Vorschaubilder brauchten im Test 6,6 MB / ~6 s statt ~271 MB
+  für die Originale; zwei Drops waren in ~250 ms materialisiert.
 - Zugangsdaten liegen **im Klartext** in `%APPDATA%\fotobuch\immich.json`
   (bzw. `XDG_CONFIG_HOME`), **nie** im `*.foto.json`. Die Datei ist wie ein
   Passwort zu behandeln.
 - Der Cache (`%LOCALAPPDATA%\fotobuch\immich` bzw. `XDG_CACHE_HOME`) **nicht
   löschen**, solange gespeicherte Projekte Pfade dorthin enthalten — das
   `*.foto.json` speichert wie bei lokalen Ordnern nur Pfade, keine Bildkopien.
-- Unterstützt werden JPEG/PNG/WebP/GIF/BMP/TIFF; Videos, HEIC und RAW werden
-  übersprungen. HTTPS nutzt den OS-Trust-Store: bei selbstsigniertem
-  Zertifikat `http://` verwenden oder die CA im OS installieren.
+- Als Original nachgeladen werden JPEG/PNG/WebP/GIF/BMP/TIFF; HEIC/HEIF/
+  RAW/AVIF nutzen Immichs JPEG-Preview als Finalbild. HTTPS nutzt den
+  OS-Trust-Store: bei selbstsigniertem Zertifikat `http://` verwenden oder
+  die CA im OS installieren.
 - Proxy-Umgebungsvariablen werden ignoriert; es gibt keine dauernde
   Synchronisation (bewusst ein Snapshot pro Öffnen). Sehr große Alben
   (z. B. 800+ Fotos) brauchen entsprechend lange, zeigen aber Fortschritt.

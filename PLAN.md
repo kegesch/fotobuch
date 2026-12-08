@@ -60,9 +60,23 @@ Offsets ab). Gleichstände werden per Asset-ID deterministisch aufgelöst.
 Gleichzeitig meldet die Statuszeile `n von m Bild-Assets` und weist
 übersprungene Formate separat aus: im Testalbum `5896e237-…` („JGA",
 `assetCount=286`) sind es 279 Bild-Assets + 8 Videos, davon 167 HEIC und
-112 JPEG ⇒ genau 112 Bilder in der Ablage. HEIC/RAW bleiben bewusst außen vor
-(`image`-Decoder + `.mcfx`-BLOB brauchen JPEG/PNG); eine Ausweitung wäre ein
-eigener Beschluss mit Qualitätsabwägung.
+112 JPEG ⇒ damals genau 112 Bilder in der Ablage.
+
+**Korrektur 2026-12-08, zweiter Teil (Lazy Loading, ausdrückliche
+Nutzer-Freigabe):** Der Nutzer möchte in der Sidebar **immer Previews** und
+den Download erst **beim Drop in die Sektion**; für HEIC „download + jpg
+convert". Umgesetzt: `load_previews` lädt für **alle** 279 Bild-Assets nur
+`thumbnail?size=thumbnail` (WebP, ~250 px) in `cache_root()/previews/…`; der
+neue `Materializer` lädt beim Drop `/original` bzw. für HEIC/RAW/AVIF
+`thumbnail?size=preview` (das serverseitig konvertierte JPEG) und ersetzt die
+Datei per `.part` + `fs::rename` **am identischen Pfad**. `main.rs` verzögert
+`PhotosAdd` bis zum Ergebnis, damit Maße/EXIF/`.mcfx`-BLOB immer die vollen
+Bytes sehen; bereits materialisierte Dateien werden beim erneuten Öffnen
+nicht überschrieben. `photos::thumbcache::decode_thumbnail` rät das Format
+aus Magic Bytes, weil Vorschau-Bytes temporär unter der Finalendung liegen.
+Echter Smoke-Test: 279/279 Vorschaubilder in 5,9 s / 6,6 MB, 2 Drops in
+251 ms, `DECODE_OK`, `AUFSTEIGEND=true`. **Alle 279** statt 112 sichtbar.
+HEIC-Finalbilder sind 1440×1920 JPEG — Qualität für große Rahmen bleibt L4.
 
 ---
 

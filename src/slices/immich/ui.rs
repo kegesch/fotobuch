@@ -4,14 +4,17 @@
 //! `main.rs` als Composition Root in Events bzw. `open_folder` übersetzt
 //! (AGENTS.md §3: keine direkten Imports zwischen Slices).
 
-use std::path::PathBuf;
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+};
 
 use eframe::egui::{self, Ui};
 
 use super::{
     client::Album,
     store::{self, ImmichConfig},
-    use_case::{ImmichLoader, Outcome, WorkResult},
+    use_case::{CatalogEntry, ImmichLoader, MaterializeResult, Materializer, Outcome, WorkResult},
 };
 
 /// UI-Zustand des Slices (gehört zum Slice, nicht zum Kernel).
@@ -25,6 +28,12 @@ pub struct UiState {
     status_is_error: bool,
     show_key: bool,
     loader: ImmichLoader,
+    /// Ablagen-Pfad → Infos für das Nachladen des Finalbilds.
+    catalog: HashMap<PathBuf, CatalogEntry>,
+    /// Zugangsdaten, mit denen das aktuelle Album geladen wurde.
+    active_config: Option<ImmichConfig>,
+    /// Lädt Finalbilder erst beim Drop in eine Sektion nach.
+    materializer: Materializer,
 }
 
 impl Default for UiState {
@@ -57,6 +66,9 @@ impl Default for UiState {
             status_is_error,
             show_key: false,
             loader: ImmichLoader::new(),
+            catalog: HashMap::new(),
+            active_config: None,
+            materializer: Materializer::new(),
         }
     }
 }
@@ -65,8 +77,44 @@ impl UiState {
     /// true, solange ein Hintergrundauftrag läuft (die Composition Root
     /// fordert dann Repaints an, damit Ergebnisse ankommen).
     #[must_use]
-    pub const fn is_busy(&self) -> bool {
-        self.loader.is_pending()
+    pub fn is_busy(&self) -> bool {
+        self.loader.is_pending() || self.materializer.is_pending()
+    }
+
+    /// true, wenn dieser Ablagen-Pfad ein Immich-Vorschaubild ist.
+    #[must_use]
+    pub fn is_immich_path(&self, path: &Path) -> bool {
+        self.catalog.contains_key(path)
+    }
+
+    /// Stößt das Nachladen der Finalbilder an und liefert die Pfade, auf
+    /// deren Ergebnis die Composition Root warten muss.
+    pub fn materialize(&mut self, paths: &[PathBuf]) -> Result<Vec<PathBuf>, String> {
+        let config = self
+            .active_config
+            .clone()
+            .ok_or_else(|| "Immich-Zugangsdaten fehlen — Album erneut öffnen".to_owned())?;
+        let entries: Vec<CatalogEntry> = paths
+            .iter()
+            .filter_map(|path| self.catalog.get(path).cloned())
+            .collect();
+        Ok(self.materializer.request(&config, entries))
+    }
+
+    /// Nach erfolgreichem Nachladen: der Pfad ist jetzt ein lokales Finalbild
+    /// und wird nicht erneut interceptet (sonst würde ein erneut emittiertes
+    /// `PhotosAdd` immer wieder einen Download anstoßen).
+    pub fn mark_materialized(&mut self, path: &Path) {
+        self.catalog.remove(path);
+    }
+
+    /// Gibt alle fertigen Nachlade-Ergebnisse zurück (non-blocking).
+    pub fn poll_materialized(&mut self) -> Vec<MaterializeResult> {
+        let mut results = Vec::new();
+        while let Some(result) = self.materializer.try_recv() {
+            results.push(result);
+        }
+        results
     }
 
     fn set_status(&mut self, message: impl Into<String>, is_error: bool) {
@@ -103,24 +151,28 @@ impl UiState {
                     self.set_status(format!("{count} Alben geladen"), false);
                     outcomes.push(Outcome::Info(format!("{count} Alben aus Immich geladen")));
                 }
-                WorkResult::Album { name, summary } => {
+                WorkResult::Album { name, preview } => {
+                    self.catalog = preview
+                        .catalog
+                        .iter()
+                        .map(|entry| (entry.path.clone(), entry.clone()))
+                        .collect();
                     self.set_status(
                         format!(
-                            "{} von {} Bild-Assets aus „{name}“ bereit",
-                            summary.count, summary.total
+                            "{} von {} Vorschaubildern aus „{name}“ bereit",
+                            preview.count, preview.total
                         ),
                         false,
                     );
                     outcomes.push(Outcome::AlbumReady {
-                        dir: summary.dir,
+                        dir: preview.dir,
                         album_name: name,
-                        total: summary.total,
-                        unsupported: summary.unsupported,
-                        failed: summary.failed,
+                        total: preview.total,
+                        failed: preview.failed,
                     });
                 }
                 WorkResult::Progress { done, total } => {
-                    self.set_status(format!("{done}/{total} Bilder geladen …"), false);
+                    self.set_status(format!("{done}/{total} Vorschaubilder geladen …"), false);
                 }
                 WorkResult::Failed(message) => {
                     self.set_status(message.clone(), true);
@@ -198,6 +250,14 @@ pub fn ui(ui: &mut Ui, ui_state: &mut UiState) {
                 }
             });
 
+            ui.label(
+                egui::RichText::new(
+                    "Die Ablage zeigt nur Vorschaubilder. Das Original wird erst beim \
+                     Ablegen in eine Sektion geladen (HEIC/RAW als JPEG-Preview).",
+                )
+                .weak()
+                .small(),
+            );
             if ui_state.albums.is_empty() {
                 ui.label("„Alben laden“ → Album wählen → „Album öffnen“.");
             } else {
@@ -223,8 +283,9 @@ pub fn ui(ui: &mut Ui, ui_state: &mut UiState) {
                     match ui_state.prepared() {
                         Ok(config) => {
                             if let Some(album) = ui_state.albums.get(ui_state.selected).cloned() {
-                                if ui_state.loader.request_album(config, album) {
-                                    ui_state.set_status("Lade Album …", false);
+                                if ui_state.loader.request_album(config.clone(), album) {
+                                    ui_state.active_config = Some(config);
+                                    ui_state.set_status("Lade Vorschaubilder …", false);
                                 } else {
                                     ui_state.set_status("Ein Auftrag läuft bereits", true);
                                 }

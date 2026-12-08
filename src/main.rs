@@ -11,7 +11,10 @@
 //!
 //! Alle Fachlogik liegt in `fotobuch::slices`; dieses Modul verdrahtet nur.
 
-use std::{collections::VecDeque, fmt::Write as _, path::PathBuf};
+use std::{
+    collections::{HashMap, VecDeque},
+    path::PathBuf,
+};
 
 use eframe::egui;
 use fotobuch::{
@@ -24,6 +27,18 @@ use fotobuch::{
         export_cewe, immich, layout, photos, preview, project, sections, settings, spans, weights,
     },
 };
+
+/// Ein Drop, der erst nach dem Nachladen der Finalbilder in die Sektion
+/// eingefügt wird. Der Pfad bleibt identisch — es wird nur gewartet, damit
+/// `image_dimensions`/EXIF und der Export immer die vollen Bytes sehen.
+struct PendingAdd {
+    /// Zielsektion.
+    section_id: SectionId,
+    /// Pfade in der ursprünglichen Drop-Reihenfolge.
+    paths: Vec<PathBuf>,
+    /// `None` = noch offen, `Some(true)` = bereit, `Some(false)` = Fehler.
+    remaining: HashMap<PathBuf, Option<bool>>,
+}
 
 /// Die App: gemeinsamer State, Event-Queue und UI-Zustände der Slices.
 #[derive(Default)]
@@ -38,12 +53,66 @@ struct App {
     show_export: bool,
     /// Ausgewähltes Foto für die Bildoptionen (transienter UI-Zustand).
     selected: Option<(SectionId, PhotoId)>,
+    /// Drops, die auf ihre nachgeladenen Finalbilder warten.
+    pending_adds: Vec<PendingAdd>,
 }
 
 impl App {
+    /// Zerlegt einen `PhotosAdd` in lokale Pfade (sofort) und Immich-Pfade
+    /// (Nachladen anstoßen, Einfügen verzögern). So landet nie ein reines
+    /// Vorschaubild in einer Sektion oder im `.mcfx`-BLOB.
+    fn intercept_photos_add(
+        &mut self,
+        section_id: SectionId,
+        paths: Vec<PathBuf>,
+    ) -> Option<Event> {
+        let immich_paths: Vec<PathBuf> = paths
+            .iter()
+            .filter(|path| self.immich_ui.is_immich_path(path))
+            .cloned()
+            .collect();
+        if immich_paths.is_empty() {
+            return Some(Event::PhotosAdd(section_id, paths));
+        }
+        let direct: Vec<PathBuf> = paths
+            .iter()
+            .filter(|path| !self.immich_ui.is_immich_path(path))
+            .cloned()
+            .collect();
+        match self.immich_ui.materialize(&immich_paths) {
+            Ok(awaited) => {
+                if !awaited.is_empty() {
+                    self.events.push_back(Event::Notify(format!(
+                        "{} Original(e) werden nachgeladen …",
+                        awaited.len()
+                    )));
+                    let remaining = awaited.iter().map(|path| (path.clone(), None)).collect();
+                    self.pending_adds.push(PendingAdd {
+                        section_id: section_id.clone(),
+                        paths: awaited,
+                        remaining,
+                    });
+                }
+            }
+            Err(message) => self.events.push_back(Event::Error(message)),
+        }
+        if direct.is_empty() {
+            None
+        } else {
+            Some(Event::PhotosAdd(section_id, direct))
+        }
+    }
+
     /// Verarbeitet alle anstehenden Events, bis die Queue leer ist.
     fn drain_events(&mut self) {
         while let Some(event) = self.events.pop_front() {
+            let event = match event {
+                Event::PhotosAdd(section_id, paths) => self.intercept_photos_add(section_id, paths),
+                other => Some(other),
+            };
+            let Some(event) = event else {
+                continue;
+            };
             let was_dirty = self.state.layout_dirty;
             let before = if matches!(event, Event::Undo | Event::Redo) {
                 None
@@ -132,27 +201,69 @@ impl eframe::App for App {
                     dir,
                     album_name,
                     total,
-                    unsupported,
                     failed,
                 } => match photos::use_case::open_folder(&mut self.photos_ui, &self.state, &dir) {
                     Ok(loaded) => {
-                        let mut hint = String::new();
-                        if unsupported > 0 {
-                            let _ = write!(
-                                hint,
-                                " ({unsupported} ohne Format-Unterstützung, z. B. HEIC/RAW)"
-                            );
-                        }
-                        if failed > 0 {
-                            let _ = write!(hint, " ({failed} Download-Fehler)");
-                        }
+                        let hint = if failed > 0 {
+                            format!(" ({failed} Vorschaubilder fehlgeschlagen)")
+                        } else {
+                            String::new()
+                        };
                         self.events.push_back(Event::Notify(format!(
-                            "{loaded} von {total} Bild-Assets aus Immich-Album „{album_name}“ geladen{hint}"
+                            "{loaded} von {total} Vorschaubildern aus Immich-Album „{album_name}“ geladen{hint} · Originale werden beim Ablegen nachgeladen"
                         )));
                     }
                     Err(error) => self.events.push_back(Event::Error(error)),
                 },
             }
+        }
+
+        // Finalbilder sind da: wartende Drops jetzt erst in die Sektionen
+        // einfügen (Pfade sind unverändert; `mark_materialized` verhindert,
+        // dass das erneute PhotosAdd wieder einen Download anstößt).
+        for result in self.immich_ui.poll_materialized() {
+            let (path, success, message) = match result {
+                immich::use_case::MaterializeResult::Ready { path } => {
+                    self.immich_ui.mark_materialized(&path);
+                    (path, true, None)
+                }
+                immich::use_case::MaterializeResult::Failed { path, message } => {
+                    (path, false, Some(message))
+                }
+            };
+            if let Some(message) = message {
+                self.events.push_back(Event::Error(message));
+            }
+            for pending in &mut self.pending_adds {
+                if let Some(slot) = pending.remaining.get_mut(&path) {
+                    *slot = Some(success);
+                }
+            }
+        }
+        let mut finished = Vec::new();
+        for (index, pending) in self.pending_adds.iter().enumerate() {
+            if pending.remaining.values().all(Option::is_some) {
+                let ready: Vec<PathBuf> = pending
+                    .paths
+                    .iter()
+                    .filter(|path| {
+                        pending
+                            .remaining
+                            .get(*path)
+                            .and_then(|slot| *slot)
+                            .unwrap_or(false)
+                    })
+                    .cloned()
+                    .collect();
+                if !ready.is_empty() {
+                    self.events
+                        .push_back(Event::PhotosAdd(pending.section_id.clone(), ready));
+                }
+                finished.push(index);
+            }
+        }
+        for index in finished.into_iter().rev() {
+            self.pending_adds.remove(index);
         }
 
         self.drain_events();

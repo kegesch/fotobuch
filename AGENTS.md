@@ -21,13 +21,29 @@ nur `.mcfx`, egui, neue App (MIT/Apache-2.0).
 
 **Zusätzliche Bildquelle (Beschluss 2026-12-07, ausdrückliche Nutzer-Freigabe):** Neben
 „Ordner öffnen…" kann ein Album aus einer selbst gehosteten **Immich**-Instanz per REST
-(`x-api-key`) geöffnet werden. Der Slice `slices/immich/` lädt die Originale **einmalig**
-in einen lokalen Cache; `main.rs` übergibt das Verzeichnis an
-`photos::use_case::open_folder`. Damit bleiben `kernel::model::Photo`, `*.foto.json`,
+(`x-api-key`) geöffnet werden. **`main.rs` übergibt das Cache-Verzeichnis an
+`photos::use_case::open_folder`.** Damit bleiben `kernel::model::Photo`, `*.foto.json`,
 EXIF, Thumbnails, Drag & Drop und der `.mcfx`-BLOB-Export **unverändert** (kein neues
 Layout-Modell, keine Bilddaten im Projekt-JSON). Zugangsdaten liegen in einer eigenen
 Config-Datei, **nie** im Buchprojekt. Es wird nur die dokumentierte REST-API benutzt —
 **kein** Immich-Code und keine Immich-Dependency (AGPL-3.0, siehe §8).
+
+**Lazy Loading (Beschluss 2026-12-08, ausdrückliche Nutzer-Freigabe):** Abweichend
+vom ursprünglichen „Originale einmalig laden" lädt der Slice beim Öffnen **nur
+kleine Vorschaubilder** (`GET /api/assets/{id}/thumbnail?size=thumbnail`) für
+**alle** Bild-Assets in die Ablage. Erst **beim Ablegen in eine Sektion** stößt
+`main.rs` den `Materializer` an: er lädt `/original` (bzw. bei HEIC/HEIF/RAW/AVIF
+`thumbnail?size=preview`, also das bereits serverseitig konvertierte JPEG) und
+ersetzt die Datei **atomar am identischen Pfad** (`.part` + `fs::rename`). Der Drop
+wird erst danach als `PhotosAdd` in die Queue gegeben, damit `image_dimensions`,
+EXIF und der `.mcfx`-BLOB immer die vollen Bytes sehen. Bereits materialisierte
+Dateien werden beim erneuten Öffnen **nie** wieder durch Vorschauen überschrieben.
+Videos bleiben außen vor; HEIC/RAW/AVIF erscheinen jetzt **mit** (als JPEG-Preview,
+hier 1440×1920 bzw. 1920×1440) — Qualitätsabwägung für große Rahmen ist **L4 /
+menschliche Abnahme**, eine echte Volldekodierung bräuchte eine neue C-Dependency
+und ist ein eigener Beschluss. `photos::thumbcache::decode_thumbnail` rät das
+Bildformat aus den Magic Bytes (`with_guessed_format`), weil Vorschau-Bytes
+vorübergehend unter der Endung des Finalbilds liegen.
 Seit Immich **v3** kommt die Asset-Liste aus `POST /api/search/metadata`
 (`assets` wurde aus `AlbumResponseDto` entfernt); `main.rs` muss während
 laufender Worker-Aufträge `ctx.request_repaint()` anfordern, sonst bleibt
@@ -37,9 +53,9 @@ nach Aufnahmedatum, ältestes zuerst** in die Ablage übernommen — und zwar na
 `fileCreatedAt`, demselben Feld wie Immichs eigene Albumsortierung (nicht
 `localDateTime`, dessen pro-Asset-Zeitzonen-Offsets die Reihenfolge
 verschieben; nicht `createdAt`, das nur der Upload-Zeitpunkt ist). Die
-Album-Einstellung `order` des Servers wird bewusst ignoriert. HEIC/RAW und
-Videos bleiben außen vor; die Statuszeile muss `n von m Bild-Assets` und die
-Gründe für Übersprungenes nennen.
+Album-Einstellung `order` des Servers wird bewusst ignoriert. Videos bleiben
+außen vor; HEIC/RAW/AVIF werden **nicht** mehr übersprungen (siehe Lazy
+Loading). Die Statuszeile muss `n von m` und Fehler/Gründe benennen.
 
 ## 2. Harte Verben — NIEMALS tun
 

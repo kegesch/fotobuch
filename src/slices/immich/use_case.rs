@@ -1,13 +1,20 @@
 //! Orchestrierung des `immich`-Slices.
 //!
 //! Ein `std::thread` + `mpsc`-Worker (analog zum Thumbcache, AGENTS.md §3.6)
-//! lädt Albenlisten und komplette Album-Snapshots. Reine Hilfsfunktionen
+//! lädt Albenlisten und **Vorschaubilder** für die Bilder-Ablage. Erst beim
+//! Ablegen in eine Sektion lädt der `Materializer` das Original nach — die
+//! Seitenleiste braucht dadurch keine großen Downloads. Reine Hilfsfunktionen
 //! sind ohne Netzwerk testbar.
+//!
+//! Der Dateipfad in der Ablage bleibt beim Nachladen **identisch**: die
+//! Vorschau wird atomar durch das Finalbild ersetzt. Damit bleiben
+//! `Photo.path`, `*.foto.json`, EXIF-Maße und der `.mcfx`-BLOB unverändert
+//! gültig (AGENTS.md §1/§2).
 
 use std::{
-    collections::VecDeque,
+    collections::{HashSet, VecDeque},
     fs,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         atomic::{AtomicUsize, Ordering},
         mpsc::{self, Receiver, Sender},
@@ -17,11 +24,11 @@ use std::{
 };
 
 use super::{
-    client::{self, Album, Asset},
+    client::{self, Album, Asset, PreviewSize},
     store::{self, ImmichConfig},
 };
 
-/// Parallel laufende Downloads pro Album (moderat, um die Instanz zu schonen).
+/// Parallel laufende Vorschaubild-Downloads pro Album.
 const DOWNLOAD_WORKERS: usize = 4;
 
 #[derive(Debug)]
@@ -30,35 +37,48 @@ enum Job {
     Album { config: ImmichConfig, album: Album },
 }
 
-/// Ein Download-Auftrag: ursprünglicher Index, Asset-ID, Zielpfad.
-type DownloadItem = (usize, String, PathBuf);
+/// Ein Download-Auftrag: Asset-ID und Zielpfad der Vorschau.
+type PreviewItem = (String, PathBuf);
 
-/// Ergebnis eines Album-Downloads (Snapshot-Verzeichnis + Zähler).
+/// Ein Eintrag der Bilder-Ablage: Pfad plus alles, was das Nachladen des
+/// Finalbilds braucht. Reihenfolge = Datumsreihenfolge des Albums.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct AlbumDownload {
-    /// Verzeichnis, das `photos::use_case::open_folder` übergeben wird.
-    pub dir: PathBuf,
-    /// Erfolgreich heruntergeladene Bilder.
-    pub count: usize,
-    /// Bild-Assets, die Immich für das Album gemeldet hat (ohne Videos).
-    pub total: usize,
-    /// Übersprungen, weil das Format nicht unterstützt wird (HEIC/RAW).
-    pub unsupported: usize,
-    /// Übersprungen wegen eines Download-Fehlers.
-    pub failed: usize,
+pub struct CatalogEntry {
+    /// Pfad in der Ablage (zunächst Vorschau, nach dem Drop Finalbild).
+    pub path: PathBuf,
+    /// Immich-Asset-ID.
+    pub asset_id: String,
+    /// true ⇒ `/original` nachladen. false ⇒ HEIC/RAW/AVIF: Immichs großes
+    /// Preview-JPEG ist bereits das server-seitig konvertierte Finalbild.
+    pub needs_original: bool,
 }
 
-/// Nachricht des Workers an den UI-Thread.
+/// Vorschaubilder eines Albums liegen bereit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AlbumPreview {
+    /// Verzeichnis für `photos::use_case::open_folder`.
+    pub dir: PathBuf,
+    /// Erfolgreich geladene Vorschaubilder.
+    pub count: usize,
+    /// Bild-Assets im Album (ohne Videos).
+    pub total: usize,
+    /// Fehlgeschlagene Vorschaubild-Downloads.
+    pub failed: usize,
+    /// Pfad → Nachlade-Information.
+    pub catalog: Vec<CatalogEntry>,
+}
+
+/// Nachricht des Album-Workers an den UI-Thread.
 #[derive(Debug)]
 pub enum WorkResult {
     /// Albenliste ist da.
     Albums(Vec<Album>),
-    /// Album-Snapshot ist fertig.
+    /// Vorschaubilder sind da.
     Album {
         /// Anzeigename für die Statuszeile.
         name: String,
-        /// Verzeichnis und Zähler.
-        summary: AlbumDownload,
+        /// Verzeichnis, Zähler und Katalog.
+        preview: AlbumPreview,
     },
     /// Fortschritt eines laufenden Downloads; beendet den Auftrag **nicht**.
     Progress {
@@ -80,21 +100,19 @@ pub enum Outcome {
     Failure(String),
     /// Album liegt im Cache bereit; `main.rs` ruft `open_folder` damit auf.
     AlbumReady {
-        /// Snapshot-Verzeichnis.
+        /// Verzeichnis mit den Vorschaubildern.
         dir: PathBuf,
         /// Anzeigename des Albums.
         album_name: String,
         /// Bild-Assets im Album (ohne Videos).
         total: usize,
-        /// Übersprungen, weil das Format nicht unterstützt wird (HEIC/RAW).
-        unsupported: usize,
-        /// Übersprungen wegen eines Download-Fehlers.
+        /// Fehlgeschlagene Vorschaubild-Downloads.
         failed: usize,
     },
 }
 
 #[derive(Debug, Default)]
-struct DownloadOutcome {
+struct BatchOutcome {
     count: usize,
     failed: usize,
     first_error: Option<String>,
@@ -153,7 +171,7 @@ impl ImmichLoader {
         self.enqueue(Job::Albums { config })
     }
 
-    /// Album-Snapshot anstoßen; false, wenn schon ein Auftrag läuft.
+    /// Vorschaubilder eines Albums anstoßen; false, wenn schon läuft.
     pub fn request_album(&mut self, config: ImmichConfig, album: Album) -> bool {
         self.enqueue(Job::Album { config, album })
     }
@@ -189,64 +207,71 @@ fn run_job(job: Job, progress: &Sender<WorkResult>) -> WorkResult {
             Ok(albums) => WorkResult::Albums(albums),
             Err(error) => WorkResult::Failed(error.user_message()),
         },
-        Job::Album { config, album } => match download_album(&config, &album, progress) {
-            Ok(summary) => WorkResult::Album {
+        Job::Album { config, album } => match load_previews(&config, &album, progress) {
+            Ok(preview) => WorkResult::Album {
                 name: album.name,
-                summary,
+                preview,
             },
             Err(error) => WorkResult::Failed(error),
         },
     }
 }
 
-/// Lädt alle Bild-Assets eines Albums in ein eigenes Snapshot-Verzeichnis.
+/// Lädt für **alle** Bild-Assets eines Albums ein kleines Vorschaubild in ein
+/// eigenes Snapshot-Verzeichnis. HEIC/RAW/AVIF werden dabei **nicht**
+/// übersprungen: Immich erzeugt für jedes Asset eine Vorschau.
 ///
-/// Der Verzeichnisname enthält einen Hash der Asset-IDs: ein erneutes Öffnen
-/// erzeugt einen neuen Snapshot, **ohne** Pfade zu überschreiben, auf die ein
-/// bereits gespeichertes `*.foto.json` zeigt. Große Alben werden mit vier
-/// Threads geladen und melden nach jedem Bild Fortschritt.
-fn download_album(
+/// Der Verzeichnisname enthält einen Hash der Asset-IDs; `previews/` liegt
+/// bewusst neben den alten `albums/`-Snapshots, damit bereits gespeicherte
+/// `*.foto.json`-Pfade nicht angefasst werden. Vier Threads laden parallel
+/// und melden nach jedem Bild Fortschritt.
+fn load_previews(
     config: &ImmichConfig,
     album: &Album,
     progress: &Sender<WorkResult>,
-) -> Result<AlbumDownload, String> {
+) -> Result<AlbumPreview, String> {
+    load_previews_into(config, album, &store::cache_root(), progress)
+}
+
+/// Wie `load_previews`, aber mit injizierbarem Cache-Root (für Unit-Tests).
+pub(crate) fn load_previews_into(
+    config: &ImmichConfig,
+    album: &Album,
+    root: &Path,
+    progress: &Sender<WorkResult>,
+) -> Result<AlbumPreview, String> {
     let assets = client::album_assets(config, &album.id).map_err(|error| error.user_message())?;
-    let dir = store::cache_root()
-        .join("albums")
+    let total = assets.len();
+    if total == 0 {
+        return Err("Das Album enthält keine Bilder".to_owned());
+    }
+    let dir = root
+        .join("previews")
         .join(safe_dir_name(&album.id))
         .join(snapshot_key(&assets));
     fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
 
-    let total_assets = assets.len();
-    let mut jobs: VecDeque<DownloadItem> = VecDeque::new();
-    let mut unsupported = 0_usize;
+    let mut jobs: VecDeque<PreviewItem> = VecDeque::with_capacity(total);
+    let mut catalog = Vec::with_capacity(total);
     for (index, asset) in assets.iter().enumerate() {
-        let Some(extension) = client::asset_extension(asset) else {
-            unsupported += 1;
-            continue;
-        };
-        jobs.push_back((
+        let path = dir.join(format!(
+            "{:05}-{}.{}",
             index,
-            asset.id.clone(),
-            dir.join(format!(
-                "{:05}-{}.{}",
-                index,
-                safe_dir_name(&asset.id),
-                extension
-            )),
+            safe_dir_name(&asset.id),
+            client::cache_extension(asset)
         ));
-    }
-    let total = jobs.len();
-    if total == 0 {
-        return Err(
-            "Keine unterstützten Bilder im Album (leer oder nur Videos/HEIC/RAW)".to_owned(),
-        );
+        catalog.push(CatalogEntry {
+            path: path.clone(),
+            asset_id: asset.id.clone(),
+            needs_original: client::needs_original(asset),
+        });
+        jobs.push_back((asset.id.clone(), path));
     }
 
     let queue = Mutex::new(jobs);
     let done = AtomicUsize::new(0);
     let workers = DOWNLOAD_WORKERS.min(total);
-    let outcomes: Vec<DownloadOutcome> = thread::scope(|scope| {
+    let outcomes: Vec<BatchOutcome> = thread::scope(|scope| {
         let mut handles = Vec::with_capacity(workers);
         for _ in 0..workers {
             let config = config.clone();
@@ -254,12 +279,12 @@ fn download_album(
             let queue = &queue;
             let done = &done;
             handles
-                .push(scope.spawn(move || download_worker(&config, queue, done, total, &progress)));
+                .push(scope.spawn(move || preview_worker(&config, queue, done, total, &progress)));
         }
         handles
             .into_iter()
             .map(|handle| {
-                handle.join().unwrap_or_else(|_| DownloadOutcome {
+                handle.join().unwrap_or_else(|_| BatchOutcome {
                     count: 0,
                     failed: 0,
                     first_error: Some("Download-Thread abgebrochen".to_owned()),
@@ -279,38 +304,53 @@ fn download_album(
         }
     }
     if count == 0 {
-        return Err(first_error.unwrap_or_else(|| "Kein Bild konnte geladen werden".to_owned()));
+        return Err(
+            first_error.unwrap_or_else(|| "Kein Vorschaubild konnte geladen werden".to_owned())
+        );
     }
-    Ok(AlbumDownload {
+    Ok(AlbumPreview {
         dir,
         count,
-        total: total_assets,
-        unsupported,
+        total,
         failed,
+        catalog,
     })
 }
 
-fn download_worker(
+fn preview_worker(
     config: &ImmichConfig,
-    queue: &Mutex<VecDeque<DownloadItem>>,
+    queue: &Mutex<VecDeque<PreviewItem>>,
     done: &AtomicUsize,
     total: usize,
     progress: &Sender<WorkResult>,
-) -> DownloadOutcome {
-    let mut outcome = DownloadOutcome::default();
+) -> BatchOutcome {
+    let mut outcome = BatchOutcome::default();
     loop {
         let next = queue.lock().ok().and_then(|mut guard| guard.pop_front());
-        let Some((_index, asset_id, destination)) = next else {
+        let Some((asset_id, destination)) = next else {
             break;
         };
-        match client::download_original(config, &asset_id, &destination) {
+        // Bereits materialisierte Finalbilder dürfen beim erneuten Öffnen des
+        // Albums **nicht** wieder durch eine Vorschau überschrieben werden:
+        // gespeicherte `*.foto.json` zeigen auf genau diesen Pfad.
+        let fetched = if destination.exists() {
+            Ok(())
+        } else {
+            let temp = destination.with_extension("part");
+            let _ = fs::remove_file(&temp);
+            let result = client::download_preview(config, &asset_id, PreviewSize::Sidebar, &temp)
+                .and_then(|()| fs::rename(&temp, &destination).map_err(client::ClientError::from));
+            if result.is_err() {
+                let _ = fs::remove_file(&temp);
+            }
+            result
+        };
+        match fetched {
             Ok(()) => outcome.count += 1,
             Err(error) => {
                 if outcome.first_error.is_none() {
                     outcome.first_error = Some(error.user_message());
                 }
-                // Eine unvollständige Datei darf nicht in die Ablage geraten.
-                let _ = fs::remove_file(&destination);
                 outcome.failed += 1;
             }
         }
@@ -321,6 +361,161 @@ fn download_worker(
         });
     }
     outcome
+}
+
+/// Ergebnis eines Nachlade-Auftrags.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MaterializeResult {
+    /// Finalbild liegt am selben Pfad bereit.
+    Ready {
+        /// Pfad in der Ablage.
+        path: PathBuf,
+    },
+    /// Nachladen fehlgeschlagen; die Vorschau bleibt unverändert erhalten.
+    Failed {
+        /// Pfad in der Ablage.
+        path: PathBuf,
+        /// Fehlermeldung für die Statuszeile.
+        message: String,
+    },
+}
+
+#[derive(Debug)]
+struct MaterializeJob {
+    config: ImmichConfig,
+    entry: CatalogEntry,
+}
+
+/// Lädt beim Drop in eine Sektion das Finalbild nach und ersetzt die
+/// Vorschaubild-Datei **atomar am selben Pfad**.
+///
+/// `fs::rename` ersetzt auf Windows wie auf POSIX eine vorhandene Datei.
+/// Für HEIC/RAW/AVIF wird stattdessen Immichs großes JPEG-Preview geladen —
+/// die bereits auf dem Server durchgeführte „HEIC → JPG"-Konvertierung,
+/// ohne neue C-Dependency und ohne Cropping/Scaling.
+pub struct Materializer {
+    jobs: Sender<MaterializeJob>,
+    results: Receiver<MaterializeResult>,
+    immediate: VecDeque<MaterializeResult>,
+    inflight: HashSet<PathBuf>,
+}
+
+impl std::fmt::Debug for Materializer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Materializer")
+            .field("inflight", &self.inflight.len())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Default for Materializer {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Materializer {
+    /// Startet den Nachlade-Worker.
+    #[must_use]
+    pub fn new() -> Self {
+        let (jobs_tx, jobs_rx) = mpsc::channel::<MaterializeJob>();
+        let (results_tx, results_rx) = mpsc::channel::<MaterializeResult>();
+        let _worker = thread::spawn(move || {
+            while let Ok(job) = jobs_rx.recv() {
+                let result = materialize_one(&job.config, &job.entry);
+                if results_tx.send(result).is_err() {
+                    break;
+                }
+            }
+        });
+        Self {
+            jobs: jobs_tx,
+            results: results_rx,
+            immediate: VecDeque::new(),
+            inflight: HashSet::new(),
+        }
+    }
+
+    /// Stößt Nachladen an und liefert die Pfade, auf deren Ergebnis gewartet
+    /// werden muss. Ein bereits laufender Pfad wird nicht doppelt geladen,
+    /// taucht aber in der Rückgabe auf (mehrere Drops können warten).
+    pub fn request(&mut self, config: &ImmichConfig, entries: Vec<CatalogEntry>) -> Vec<PathBuf> {
+        let mut awaited = Vec::with_capacity(entries.len());
+        for entry in entries {
+            let path = entry.path.clone();
+            if !self.inflight.insert(path.clone()) {
+                awaited.push(path);
+                continue;
+            }
+            if self
+                .jobs
+                .send(MaterializeJob {
+                    config: config.clone(),
+                    entry,
+                })
+                .is_err()
+            {
+                self.inflight.remove(&path);
+                self.immediate.push_back(MaterializeResult::Failed {
+                    path: path.clone(),
+                    message: "Nachlade-Worker nicht erreichbar".to_owned(),
+                });
+            }
+            awaited.push(path);
+        }
+        awaited
+    }
+
+    /// Nimmt ein Ergebnis ab (non-blocking).
+    pub fn try_recv(&mut self) -> Option<MaterializeResult> {
+        if let Some(result) = self.immediate.pop_front() {
+            return Some(result);
+        }
+        match self.results.try_recv() {
+            Ok(result) => {
+                let path = match &result {
+                    MaterializeResult::Ready { path } | MaterializeResult::Failed { path, .. } => {
+                        path.clone()
+                    }
+                };
+                self.inflight.remove(&path);
+                Some(result)
+            }
+            Err(_) => None,
+        }
+    }
+
+    /// true, solange Nachlade-Aufträge laufen.
+    #[must_use]
+    pub fn is_pending(&self) -> bool {
+        !self.inflight.is_empty() || !self.immediate.is_empty()
+    }
+}
+
+fn materialize_one(config: &ImmichConfig, entry: &CatalogEntry) -> MaterializeResult {
+    // Erst in eine `.part`-Datei schreiben, dann atomar ersetzen: ein
+    // fehlschlagender Download darf die Vorschau nie zerstören.
+    let temp = entry.path.with_extension("part");
+    let _ = fs::remove_file(&temp);
+    let fetched = if entry.needs_original {
+        client::download_original(config, &entry.asset_id, &temp)
+    } else {
+        client::download_preview(config, &entry.asset_id, PreviewSize::Full, &temp)
+    };
+    let outcome =
+        fetched.and_then(|()| fs::rename(&temp, &entry.path).map_err(client::ClientError::from));
+    match outcome {
+        Ok(()) => MaterializeResult::Ready {
+            path: entry.path.clone(),
+        },
+        Err(error) => {
+            let _ = fs::remove_file(&temp);
+            MaterializeResult::Failed {
+                path: entry.path.clone(),
+                message: error.user_message(),
+            }
+        }
+    }
 }
 
 /// Prüft und normalisiert die Zugangsdaten vor einem Request.

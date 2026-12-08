@@ -61,10 +61,15 @@ cargo deny check
   (Albenliste, Asset-Liste über `search/metadata`, 403-Pfad); am 2026-12-08
   folgte ein zweiter manueller Smoke-Test zu **Sortierung** und **Zählung**
   (Album `5896e237-…`, `assetCount=286` → 279 Bild-Assets, 167 HEIC + 112 JPEG,
-  `AUFSTEIGEND=true`, erste Dateien `IMG_0211…IMG_0213`). Beide sind
-  Smoke-Tests, keine automatisierten Checks, und ersetzen L4 nicht. Die
-  Sortierlogik selbst ist zusätzlich durch reine Unit-Tests (RFC3339-Parser,
-  `sort_assets_by_date`, Mock-Paginierung) abgesichert.
+  `AUFSTEIGEND=true`, erste Dateien `IMG_0211…IMG_0213`), sowie ein dritter
+  Smoke-Test am selben Tag zum **Lazy Loading** (279/279 Vorschaubilder in
+  5,9 s / 6,6 MB, 2 Drops in 251 ms, `DECODE_OK`, Finalbilder 1440×1920
+  bzw. 1080×1616). Alle sind Smoke-Tests, keine automatisierten Checks, und
+  ersetzen L4 nicht. Die Sortierlogik (RFC3339-Parser, `sort_assets_by_date`,
+  Mock-Paginierung), das Nachladen (`Materializer` gegen lokalen Mock) und
+  das Format-Raten im Thumbcache sind zusätzlich durch Unit-Tests gesichert.
+  **Die Auflösung der HEIC-Preview-Finalbilder ist L4 / menschliche Abnahme**
+  und wird nie als automatisiert „bestanden" gemeldet.
 
 ## L1 — Layout & Preview
 

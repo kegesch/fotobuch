@@ -5,13 +5,14 @@ use std::{
     fs,
     io::{Read, Write},
     net::TcpListener,
+    sync::mpsc,
     thread,
     time::Duration,
 };
 
 use super::{
     client,
-    client::Asset,
+    client::{Album, Asset},
     store::{self, ImmichConfig},
     use_case,
 };
@@ -537,4 +538,254 @@ fn album_assets_falls_back_to_v3_search_with_pagination() {
     assert_eq!(assets.len(), 2);
     assert_eq!(assets[0].id, "i1");
     assert_eq!(assets[1].id, "i2");
+}
+
+#[test]
+fn cache_extension_and_needs_original_classify_formats() {
+    let jpeg = asset(Some("image/jpeg"), None);
+    assert_eq!(client::cache_extension(&jpeg), "jpg");
+    assert!(client::needs_original(&jpeg));
+    let png = asset(Some("image/png"), None);
+    assert_eq!(client::cache_extension(&png), "png");
+    assert!(client::needs_original(&png));
+    // HEIC und RAW: die Endung ist immer jpg, weil Immichs Preview-JPEG
+    // das Finalbild ist — es wird nie ein /original mit HEIC-Bytes geladen.
+    let heic = asset(Some("image/heic"), Some("IMG_0211.HEIC"));
+    assert_eq!(client::cache_extension(&heic), "jpg");
+    assert!(!client::needs_original(&heic));
+    let raw = asset(None, Some("DSC001.DNG"));
+    assert_eq!(client::cache_extension(&raw), "jpg");
+    assert!(!client::needs_original(&raw));
+}
+
+#[test]
+fn download_preview_writes_bytes_for_both_sizes() {
+    let base = mock_server(2, |request| {
+        if request.contains("size=thumbnail") {
+            return (200, b"WEBP-BYTES".to_vec());
+        }
+        if request.contains("size=preview") {
+            return (200, b"\xff\xd8\xff\xe0JPEG-BYTES".to_vec());
+        }
+        (404, Vec::new())
+    });
+    let config = ImmichConfig {
+        base_url: base,
+        api_key: "test-key".to_owned(),
+    };
+    let dir = temp_dir("preview");
+    let small = dir.join("small.webp");
+    client::download_preview(&config, "asset-1", client::PreviewSize::Sidebar, &small)
+        .expect("Sidebar-Preview");
+    assert_eq!(
+        fs::read(&small).expect("Bytes lesen"),
+        b"WEBP-BYTES".to_vec()
+    );
+
+    let full = dir.join("full.jpg");
+    client::download_preview(&config, "asset-1", client::PreviewSize::Full, &full)
+        .expect("Full-Preview");
+    assert_eq!(
+        fs::read(&full).expect("Bytes lesen"),
+        b"\xff\xd8\xff\xe0JPEG-BYTES".to_vec()
+    );
+}
+
+fn wait_materialized(materializer: &mut use_case::Materializer) -> use_case::MaterializeResult {
+    for _ in 0..400 {
+        if let Some(result) = materializer.try_recv() {
+            return result;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    panic!("kein MaterializeResult erhalten");
+}
+
+fn test_entry(dir: &std::path::Path, needs_original: bool) -> use_case::CatalogEntry {
+    use_case::CatalogEntry {
+        path: dir.join("00000-asset-1.jpg"),
+        asset_id: "asset-1".to_owned(),
+        needs_original,
+    }
+}
+
+#[test]
+fn materializer_replaces_preview_with_original_at_same_path() {
+    let base = mock_server(1, |request| {
+        if request.contains("GET /api/assets/asset-1/original ") {
+            (200, b"\xff\xd8\xff\xe0FULL-ORIGINAL".to_vec())
+        } else {
+            (404, Vec::new())
+        }
+    });
+    let config = ImmichConfig {
+        base_url: base,
+        api_key: "test-key".to_owned(),
+    };
+    let dir = temp_dir("materialize-original");
+    let entry = test_entry(&dir, true);
+    fs::write(&entry.path, b"WEBP-PREVIEW").expect("Vorschau anlegen");
+
+    let mut materializer = use_case::Materializer::new();
+    assert_eq!(
+        materializer.request(&config, vec![entry.clone()]),
+        vec![entry.path.clone()]
+    );
+    assert!(materializer.is_pending());
+    assert_eq!(
+        wait_materialized(&mut materializer),
+        use_case::MaterializeResult::Ready {
+            path: entry.path.clone()
+        }
+    );
+    assert!(!materializer.is_pending());
+    assert_eq!(
+        fs::read(&entry.path).expect("Bytes lesen"),
+        b"\xff\xd8\xff\xe0FULL-ORIGINAL".to_vec()
+    );
+    assert!(
+        !entry.path.with_extension("part").exists(),
+        "Temp-Datei muss weg sein"
+    );
+}
+
+#[test]
+fn materializer_uses_full_preview_as_converted_jpeg_for_heic() {
+    let base = mock_server(1, |request| {
+        if request.contains("size=preview") {
+            return (200, b"\xff\xd8\xff\xe0CONVERTED-JPEG".to_vec());
+        }
+        // /original darf fuer HEIC nie angefragt werden.
+        (404, Vec::new())
+    });
+    let config = ImmichConfig {
+        base_url: base,
+        api_key: "test-key".to_owned(),
+    };
+    let dir = temp_dir("materialize-heic");
+    let entry = test_entry(&dir, false);
+    fs::write(&entry.path, b"WEBP-PREVIEW").expect("Vorschau anlegen");
+
+    let mut materializer = use_case::Materializer::new();
+    let _ = materializer.request(&config, vec![entry.clone()]);
+    assert_eq!(
+        wait_materialized(&mut materializer),
+        use_case::MaterializeResult::Ready {
+            path: entry.path.clone()
+        }
+    );
+    assert_eq!(
+        fs::read(&entry.path).expect("Bytes lesen"),
+        b"\xff\xd8\xff\xe0CONVERTED-JPEG".to_vec()
+    );
+}
+
+#[test]
+fn failed_materialization_keeps_the_preview_file() {
+    let base = mock_server(1, |_request| (403, b"forbidden".to_vec()));
+    let config = ImmichConfig {
+        base_url: base,
+        api_key: "test-key".to_owned(),
+    };
+    let dir = temp_dir("materialize-fail");
+    let entry = test_entry(&dir, true);
+    fs::write(&entry.path, b"WEBP-PREVIEW").expect("Vorschau anlegen");
+
+    let mut materializer = use_case::Materializer::new();
+    let _ = materializer.request(&config, vec![entry.clone()]);
+    match wait_materialized(&mut materializer) {
+        use_case::MaterializeResult::Failed { path, message } => {
+            assert_eq!(path, entry.path);
+            assert!(
+                message.contains("403"),
+                "Meldung muss den Status nennen: {message}"
+            );
+        }
+        other @ use_case::MaterializeResult::Ready { .. } => {
+            panic!("unerwartetes Ergebnis: {other:?}")
+        }
+    }
+    assert_eq!(
+        fs::read(&entry.path).expect("Bytes lesen"),
+        b"WEBP-PREVIEW".to_vec()
+    );
+    assert!(
+        !entry.path.with_extension("part").exists(),
+        "Temp-Datei muss weg sein"
+    );
+}
+
+#[test]
+fn load_previews_never_overwrites_an_existing_final_file() {
+    // 5 Verbindungen: Lauf 1 = Detail + Suche + Vorschau,
+    // Lauf 2 = Detail + Suche (KEINE Vorschau, weil die Datei schon existiert).
+    let base = mock_server(5, |request| {
+        if request.contains("GET /api/albums/") {
+            return (200, br#"{"assetCount":1,"assets":[]}"#.to_vec());
+        }
+        if request.contains("POST /api/search/metadata") {
+            return (
+                200,
+                br#"{"assets":{"items":[{"id":"i1","type":"IMAGE","originalMimeType":"image/jpeg","fileCreatedAt":"2026-07-24T11:13:09.402Z"}],"nextPage":null}}"#
+                    .to_vec(),
+            );
+        }
+        if request.contains("size=thumbnail") {
+            return (200, b"WEBP-PREVIEW".to_vec());
+        }
+        (404, Vec::new())
+    });
+    let config = ImmichConfig {
+        base_url: base,
+        api_key: "test-key".to_owned(),
+    };
+    let album = Album {
+        id: "album-1".to_owned(),
+        name: "Test".to_owned(),
+    };
+    let root = temp_dir("load-previews");
+    let (progress, _rx) = mpsc::channel();
+
+    let first =
+        use_case::load_previews_into(&config, &album, &root, &progress).expect("erster Lauf");
+    assert_eq!((first.count, first.total, first.failed), (1, 1, 0));
+    let path = first.catalog[0].path.clone();
+    assert_eq!(
+        fs::read(&path).expect("Bytes lesen"),
+        b"WEBP-PREVIEW".to_vec()
+    );
+
+    // Finalbild am selben Pfad (wie nach einem Drop).
+    fs::write(&path, b"FULL-ORIGINAL").expect("Finalbild schreiben");
+    let second =
+        use_case::load_previews_into(&config, &album, &root, &progress).expect("zweiter Lauf");
+    assert_eq!(second.count, 1);
+    assert_eq!(
+        fs::read(&path).expect("Bytes lesen"),
+        b"FULL-ORIGINAL".to_vec()
+    );
+}
+
+#[test]
+fn materializer_deduplicates_inflight_paths() {
+    let base = mock_server(1, |_request| (200, b"\xff\xd8\xff\xe0FULL".to_vec()));
+    let config = ImmichConfig {
+        base_url: base,
+        api_key: "test-key".to_owned(),
+    };
+    let dir = temp_dir("materialize-dedupe");
+    let entry = test_entry(&dir, true);
+    fs::write(&entry.path, b"WEBP-PREVIEW").expect("Vorschau anlegen");
+
+    let mut materializer = use_case::Materializer::new();
+    let first = materializer.request(&config, vec![entry.clone()]);
+    let second = materializer.request(&config, vec![entry.clone()]);
+    assert_eq!(first, vec![entry.path.clone()]);
+    assert_eq!(second, vec![entry.path]);
+    let _ = wait_materialized(&mut materializer);
+    assert!(
+        !materializer.is_pending(),
+        "doppelter Auftrag darf nicht offen bleiben"
+    );
+    assert_eq!(materializer.try_recv(), None, "nur ein Ergebnis erwartet");
 }

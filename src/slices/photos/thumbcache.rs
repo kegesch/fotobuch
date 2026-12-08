@@ -165,7 +165,16 @@ fn worker_loop(rx: Arc<Mutex<Receiver<Job>>>, tx: Sender<WorkerResult>) {
 }
 
 fn decode_thumbnail(path: &Path) -> Result<ThumbData, String> {
-    let image = image::open(path).map_err(|error| error.to_string())?;
+    // `image::open` wählt den Decoder allein nach der Dateiendung. Cache-Dateien
+    // können vorübergehend andere Bytes enthalten (Immich-Vorschauen in .jpg),
+    // daher das Format aus den Magic Bytes raten. Für normal benannte Dateien
+    // ist das Ergebnis identisch, bei abweichender Endung robuster.
+    let image = image::ImageReader::open(path)
+        .map_err(|error| error.to_string())?
+        .with_guessed_format()
+        .map_err(|error| error.to_string())?
+        .decode()
+        .map_err(|error| error.to_string())?;
     let small = image.thumbnail(256, 256);
     let rgba = small.to_rgba8();
     let (width, height) = rgba.dimensions();
@@ -192,6 +201,29 @@ mod tests {
             std::thread::yield_now();
         }
         got
+    }
+
+    /// Immich-Vorschauen liegen zeitweise als WebP/PNG in einer `.jpg`-Datei
+    /// (gleicher Pfad wie das spaetere Finalbild). Der Decoder muss deshalb
+    /// die Magic Bytes statt der Endung auswerten.
+    #[test]
+    fn decode_thumbnail_guesses_format_from_bytes_not_extension() {
+        let dir = std::env::temp_dir().join(format!("fotobuch-thumb-{}-guess", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("Temp-Verzeichnis anlegbar");
+        let path = dir.join("vorschau.jpg"); // enthaelt absichtlich PNG-Bytes
+        let mut png = Vec::new();
+        image::DynamicImage::ImageRgba8(image::RgbaImage::new(8, 6))
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .expect("PNG kodieren");
+        std::fs::write(&path, &png).expect("Datei schreiben");
+
+        let thumb = decode_thumbnail(&path).expect("Dekodieren trotz falscher Endung");
+        // `thumbnail(256, 256)` skaliert kleine Bilder hoch; entscheidend ist,
+        // dass überhaupt dekodiert wurde und das Seitenverhaeltnis stimmt.
+        assert!(thumb.width > 0 && thumb.height > 0);
+        assert_eq!(thumb.width * 6, thumb.height * 8);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

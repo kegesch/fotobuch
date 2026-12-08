@@ -28,6 +28,16 @@ fn asset(mime: Option<&str>, file_name: Option<&str>) -> Asset {
         id: "a1".to_owned(),
         mime: mime.map(str::to_owned),
         file_name: file_name.map(str::to_owned),
+        captured_at: None,
+    }
+}
+
+fn dated_asset(id: &str, captured_at: Option<&str>) -> Asset {
+    Asset {
+        id: id.to_owned(),
+        mime: Some("image/jpeg".to_owned()),
+        file_name: None,
+        captured_at: captured_at.map(str::to_owned),
     }
 }
 
@@ -231,11 +241,13 @@ fn dir_and_snapshot_keys_are_stable() {
         id: "a".to_owned(),
         mime: None,
         file_name: None,
+        captured_at: None,
     }];
     let two = vec![Asset {
         id: "b".to_owned(),
         mime: None,
         file_name: None,
+        captured_at: None,
     }];
     assert_eq!(use_case::snapshot_key(&one), use_case::snapshot_key(&one));
     assert_ne!(use_case::snapshot_key(&one), use_case::snapshot_key(&two));
@@ -360,6 +372,117 @@ fn status_403_explains_missing_permission() {
     let message = client::ClientError::Status(403).user_message();
     assert!(message.contains("403"));
     assert!(message.contains("asset.download"));
+}
+
+#[test]
+fn timestamp_millis_parses_rfc3339_variants() {
+    assert_eq!(client::timestamp_millis("1970-01-01T00:00:00Z"), Some(0));
+    assert_eq!(client::timestamp_millis("1970-01-01T00:00:00"), Some(0));
+    assert_eq!(
+        client::timestamp_millis("1970-01-01T00:00:00.4Z"),
+        Some(400)
+    );
+    assert_eq!(
+        client::timestamp_millis("1970-01-01T00:00:00.40Z"),
+        Some(400)
+    );
+    assert_eq!(
+        client::timestamp_millis("1970-01-01T00:00:00.402123Z"),
+        Some(402)
+    );
+    // Zeitzonen-Offsets werden nach UTC normalisiert, nicht lexikalisch verglichen.
+    assert_eq!(
+        client::timestamp_millis("2026-07-24T11:13:09.402Z"),
+        client::timestamp_millis("2026-07-24T13:13:09.402+02:00")
+    );
+    assert_eq!(
+        client::timestamp_millis("2026-07-24T11:13:09.402Z"),
+        client::timestamp_millis("2026-07-24T06:13:09.402-05:00")
+    );
+    assert!(
+        client::timestamp_millis("2026-07-24T11:13:09.402Z")
+            < client::timestamp_millis("2026-08-09T19:39:49.000Z")
+    );
+    for invalid in [
+        "nonsense",
+        "2026-13-01T00:00:00Z",
+        "1970-01-01T00:00:00Zjunk",
+        "1970-01-01T24:00:00Z",
+        "1970-01-01T00:00:00.",
+    ] {
+        assert_eq!(client::timestamp_millis(invalid), None, "für {invalid}");
+    }
+}
+
+#[test]
+fn capture_time_uses_immich_album_sort_field_and_falls_back() {
+    // `fileCreatedAt` gewinnt vor `localDateTime` und `createdAt`
+    // (Immich sortiert das Album selbst nach `fileCreatedAt`).
+    let full = r#"{"assets":{"items":[{"id":"i1","type":"IMAGE",
+        "localDateTime":"2026-07-24T13:13:09.402+02:00",
+        "fileCreatedAt":"2026-07-24T11:13:09.402Z",
+        "createdAt":"2026-08-09T19:43:24.853Z"}]}}"#;
+    let page = client::parse_search_page(full).expect("gueltiges JSON");
+    assert_eq!(
+        page.assets[0].captured_at.as_deref(),
+        Some("2026-07-24T11:13:09.402Z")
+    );
+
+    // Ohne `fileCreatedAt` bleibt `localDateTime` als Fallback erhalten.
+    let without_file = r#"{"assets":{"items":[{"id":"i2","type":"IMAGE",
+        "localDateTime":"2026-07-24T13:13:09.402+02:00",
+        "createdAt":"2026-08-09T19:43:24.853Z"}]}}"#;
+    let page = client::parse_search_page(without_file).expect("gueltiges JSON");
+    assert_eq!(
+        page.assets[0].captured_at.as_deref(),
+        Some("2026-07-24T13:13:09.402+02:00")
+    );
+}
+
+#[test]
+fn assets_are_sorted_oldest_first_with_deterministic_ties() {
+    let mut assets = vec![
+        dated_asset("neu", Some("2026-08-09T19:39:49.000Z")),
+        dated_asset("alt", Some("2026-07-24T11:13:09.402Z")),
+        dated_asset("mitte_b", Some("2026-08-01T00:00:00Z")),
+        dated_asset("mitte_a", Some("2026-08-01T00:00:00Z")),
+        dated_asset("ohne_datum", None),
+    ];
+    client::sort_assets_by_date(&mut assets);
+    let ids: Vec<&str> = assets.iter().map(|item| item.id.as_str()).collect();
+    assert_eq!(ids, ["alt", "mitte_a", "mitte_b", "neu", "ohne_datum"]);
+}
+
+#[test]
+fn album_assets_reverses_desc_server_order_across_pages() {
+    let mut page_no = 0_usize;
+    let base = mock_server(3, move |request| {
+        if request.contains("GET /api/albums/") {
+            return (200, br#"{"assetCount":2,"assets":[]}"#.to_vec());
+        }
+        // Der Server liefert (Album order=desc) das neueste Bild zuerst.
+        page_no += 1;
+        if page_no == 1 {
+            return (
+                200,
+                br#"{"assets":{"items":[{"id":"neu","type":"IMAGE","originalMimeType":"image/jpeg","fileCreatedAt":"2026-08-09T19:39:49.000Z","localDateTime":"2026-08-09T21:39:49.000+02:00"}],"nextPage":2}}"#
+                    .to_vec(),
+            );
+        }
+        (
+            200,
+            br#"{"assets":{"items":[{"id":"alt","type":"IMAGE","originalMimeType":"image/jpeg","fileCreatedAt":"2026-07-24T11:13:09.402Z","localDateTime":"2026-07-24T13:13:09.402+02:00"}],"nextPage":null}}"#
+                .to_vec(),
+        )
+    });
+    let config = ImmichConfig {
+        base_url: base,
+        api_key: "test-key".to_owned(),
+    };
+    let assets = client::album_assets(&config, "album-1").expect("v3-Assets");
+    assert_eq!(assets.len(), 2);
+    assert_eq!(assets[0].id, "alt", "aeltestes muss zuerst kommen");
+    assert_eq!(assets[1].id, "neu");
 }
 
 #[test]

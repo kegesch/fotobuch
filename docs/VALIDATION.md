@@ -58,8 +58,13 @@ cargo deny check
   und die API-Key-Rechte stimmen, ist **L4 / menschliche Abnahme** und wird nie
   als automatisiert „bestanden" gemeldet. Am 2026-12-07 wurde zusätzlich
   **einmalig manuell** gegen eine echte Immich-3.4.2-Instanz geprüft
-  (Albenliste, Asset-Liste über `search/metadata`, 403-Pfad); das ist ein
-  Smoke-Test, kein automatisierter Check und ersetzt L4 nicht.
+  (Albenliste, Asset-Liste über `search/metadata`, 403-Pfad); am 2026-12-08
+  folgte ein zweiter manueller Smoke-Test zu **Sortierung** und **Zählung**
+  (Album `5896e237-…`, `assetCount=286` → 279 Bild-Assets, 167 HEIC + 112 JPEG,
+  `AUFSTEIGEND=true`, erste Dateien `IMG_0211…IMG_0213`). Beide sind
+  Smoke-Tests, keine automatisierten Checks, und ersetzen L4 nicht. Die
+  Sortierlogik selbst ist zusätzlich durch reine Unit-Tests (RFC3339-Parser,
+  `sort_assets_by_date`, Mock-Paginierung) abgesichert.
 
 ## L1 — Layout & Preview
 

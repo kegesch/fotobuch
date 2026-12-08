@@ -66,9 +66,23 @@ Drag & Drop in die Sektionen ziehen. Während des Ladens zeigt die Statuszeile
 mit `403 Missing required permission: asset.download` — die App zeigt das dann
 als klare Fehlermeldung an (verifiziert gegen Immich 3.4.2).
 
+- **Sortierung:** Bilder erscheinen **immer aufsteigend nach Aufnahmedatum,
+  ältestes zuerst**. Grundlage ist `fileCreatedAt` — dasselbe Feld, nach dem
+  Immich das Album selbst sortiert (verifiziert gegen 3.4.2: `order=desc`
+  entspricht exakt `fileCreatedAt` absteigend). `localDateTime` wird nur als
+  Fallback genutzt, `createdAt` (Upload-Zeitpunkt) gar nicht, außer wenn beide
+  fehlen. Gleichstände werden deterministisch per Asset-ID aufgelöst. Die
+  Album-Einstellung `order` in Immich spielt für die App keine Rolle.
 - **Immich v3:** `GET /api/albums/{id}` liefert seit v3 kein `assets`-Feld mehr;
   die App nutzt paginiert `POST /api/search/metadata` mit `albumIds` und hält
   den Inline-Pfad für v2 als Fallback vor.
+- **Weniger Bilder als im Album erwartet:** `assetCount` zählt auch Videos.
+  Die Statuszeile meldet nach dem Laden `n von m Bild-Assets` und nennt
+  übersprungene Formate getrennt aus. Beispiel (verifiziert 2026-12-08,
+  Album „JGA", `assetCount=286`): 279 Bild-Assets + 8 Videos, davon
+  **167 HEIC** und **112 JPEG** → es erscheinen genau 112 Bilder. HEIC/RAW
+  werden bewusst übersprungen, weil der `image`-Decoder sie nicht lesen kann
+  und der `.mcfx`-Export JPEG/PNG-BLOBs braucht.
 - Zugangsdaten liegen **im Klartext** in `%APPDATA%\fotobuch\immich.json`
   (bzw. `XDG_CONFIG_HOME`), **nie** im `*.foto.json`. Die Datei ist wie ein
   Passwort zu behandeln.

@@ -51,6 +51,19 @@ den Wartezustand und das Worker-Ergebnis wird nie abgeholt (endloser Spinner).
 Downloads laufen mit 4 Threads und melden `n/m`-Fortschritt; HTTP 401/403
 werden als Hinweis auf fehlende API-Key-Rechte übersetzt.
 
+**Korrektur 2026-12-08 (Sortierung + Zählung, echter Test gegen 3.4.2):** Die
+Suchantwort folgt der Album-Einstellung `order` (`desc` ⇒ neuestes zuerst).
+Die App sortiert jetzt abschließend selbst **aufsteigend nach `fileCreatedAt`**
+(ältestes zuerst) — verifiziert, dass Immich genau dieses Feld für die
+Albumreihenfolge nutzt (`localDateTime` weicht wegen gemischter Zeitzonen-
+Offsets ab). Gleichstände werden per Asset-ID deterministisch aufgelöst.
+Gleichzeitig meldet die Statuszeile `n von m Bild-Assets` und weist
+übersprungene Formate separat aus: im Testalbum `5896e237-…` („JGA",
+`assetCount=286`) sind es 279 Bild-Assets + 8 Videos, davon 167 HEIC und
+112 JPEG ⇒ genau 112 Bilder in der Ablage. HEIC/RAW bleiben bewusst außen vor
+(`image`-Decoder + `.mcfx`-BLOB brauchen JPEG/PNG); eine Ausweitung wäre ein
+eigener Beschluss mit Qualitätsabwägung.
+
 ---
 
 # 0. Setup & Arbeitsregeln — *vor* dem ersten Feature-Code

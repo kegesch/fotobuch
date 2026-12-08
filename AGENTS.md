@@ -32,6 +32,14 @@ Seit Immich **v3** kommt die Asset-Liste aus `POST /api/search/metadata`
 (`assets` wurde aus `AlbumResponseDto` entfernt); `main.rs` muss während
 laufender Worker-Aufträge `ctx.request_repaint()` anfordern, sonst bleibt
 die GUI im Wartezustand und das Ergebnis wird nie abgeholt.
+**Sortierung (Beschluss 2026-12-08):** Immich-Alben werden **immer aufsteigend
+nach Aufnahmedatum, ältestes zuerst** in die Ablage übernommen — und zwar nach
+`fileCreatedAt`, demselben Feld wie Immichs eigene Albumsortierung (nicht
+`localDateTime`, dessen pro-Asset-Zeitzonen-Offsets die Reihenfolge
+verschieben; nicht `createdAt`, das nur der Upload-Zeitpunkt ist). Die
+Album-Einstellung `order` des Servers wird bewusst ignoriert. HEIC/RAW und
+Videos bleiben außen vor; die Statuszeile muss `n von m Bild-Assets` und die
+Gründe für Übersprungenes nennen.
 
 ## 2. Harte Verben — NIEMALS tun
 

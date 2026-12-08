@@ -40,8 +40,12 @@ pub struct AlbumDownload {
     pub dir: PathBuf,
     /// Erfolgreich heruntergeladene Bilder.
     pub count: usize,
-    /// Übersprungene Assets (Videos, fremde Formate, Teilfehler).
-    pub skipped: usize,
+    /// Bild-Assets, die Immich für das Album gemeldet hat (ohne Videos).
+    pub total: usize,
+    /// Übersprungen, weil das Format nicht unterstützt wird (HEIC/RAW).
+    pub unsupported: usize,
+    /// Übersprungen wegen eines Download-Fehlers.
+    pub failed: usize,
 }
 
 /// Nachricht des Workers an den UI-Thread.
@@ -80,15 +84,19 @@ pub enum Outcome {
         dir: PathBuf,
         /// Anzeigename des Albums.
         album_name: String,
-        /// Anzahl übersprungener Assets.
-        skipped: usize,
+        /// Bild-Assets im Album (ohne Videos).
+        total: usize,
+        /// Übersprungen, weil das Format nicht unterstützt wird (HEIC/RAW).
+        unsupported: usize,
+        /// Übersprungen wegen eines Download-Fehlers.
+        failed: usize,
     },
 }
 
 #[derive(Debug, Default)]
 struct DownloadOutcome {
     count: usize,
-    skipped: usize,
+    failed: usize,
     first_error: Option<String>,
 }
 
@@ -209,11 +217,12 @@ fn download_album(
         .join(snapshot_key(&assets));
     fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
 
+    let total_assets = assets.len();
     let mut jobs: VecDeque<DownloadItem> = VecDeque::new();
-    let mut skipped = 0_usize;
+    let mut unsupported = 0_usize;
     for (index, asset) in assets.iter().enumerate() {
         let Some(extension) = client::asset_extension(asset) else {
-            skipped += 1;
+            unsupported += 1;
             continue;
         };
         jobs.push_back((
@@ -252,7 +261,7 @@ fn download_album(
             .map(|handle| {
                 handle.join().unwrap_or_else(|_| DownloadOutcome {
                     count: 0,
-                    skipped: 0,
+                    failed: 0,
                     first_error: Some("Download-Thread abgebrochen".to_owned()),
                 })
             })
@@ -260,10 +269,11 @@ fn download_album(
     });
 
     let mut count = 0_usize;
+    let mut failed = 0_usize;
     let mut first_error: Option<String> = None;
     for outcome in outcomes {
         count += outcome.count;
-        skipped += outcome.skipped;
+        failed += outcome.failed;
         if first_error.is_none() {
             first_error = outcome.first_error;
         }
@@ -274,7 +284,9 @@ fn download_album(
     Ok(AlbumDownload {
         dir,
         count,
-        skipped,
+        total: total_assets,
+        unsupported,
+        failed,
     })
 }
 
@@ -299,7 +311,7 @@ fn download_worker(
                 }
                 // Eine unvollständige Datei darf nicht in die Ablage geraten.
                 let _ = fs::remove_file(&destination);
-                outcome.skipped += 1;
+                outcome.failed += 1;
             }
         }
         let current = done.fetch_add(1, Ordering::Relaxed) + 1;

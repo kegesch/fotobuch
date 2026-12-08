@@ -105,13 +105,18 @@ impl UiState {
                 }
                 WorkResult::Album { name, summary } => {
                     self.set_status(
-                        format!("{} Bilder aus „{name}“ bereit", summary.count),
+                        format!(
+                            "{} von {} Bild-Assets aus „{name}“ bereit",
+                            summary.count, summary.total
+                        ),
                         false,
                     );
                     outcomes.push(Outcome::AlbumReady {
                         dir: summary.dir,
                         album_name: name,
-                        skipped: summary.skipped,
+                        total: summary.total,
+                        unsupported: summary.unsupported,
+                        failed: summary.failed,
                     });
                 }
                 WorkResult::Progress { done, total } => {

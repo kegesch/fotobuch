@@ -11,7 +11,7 @@
 //!
 //! Alle Fachlogik liegt in `fotobuch::slices`; dieses Modul verdrahtet nur.
 
-use std::{collections::VecDeque, path::PathBuf};
+use std::{collections::VecDeque, fmt::Write as _, path::PathBuf};
 
 use eframe::egui;
 use fotobuch::{
@@ -131,16 +131,23 @@ impl eframe::App for App {
                 immich::use_case::Outcome::AlbumReady {
                     dir,
                     album_name,
-                    skipped,
+                    total,
+                    unsupported,
+                    failed,
                 } => match photos::use_case::open_folder(&mut self.photos_ui, &self.state, &dir) {
                     Ok(loaded) => {
-                        let hint = if skipped > 0 {
-                            format!(" ({skipped} übersprungen)")
-                        } else {
-                            String::new()
-                        };
+                        let mut hint = String::new();
+                        if unsupported > 0 {
+                            let _ = write!(
+                                hint,
+                                " ({unsupported} ohne Format-Unterstützung, z. B. HEIC/RAW)"
+                            );
+                        }
+                        if failed > 0 {
+                            let _ = write!(hint, " ({failed} Download-Fehler)");
+                        }
                         self.events.push_back(Event::Notify(format!(
-                            "{loaded} Bilder aus Immich-Album „{album_name}“ geladen{hint}"
+                            "{loaded} von {total} Bild-Assets aus Immich-Album „{album_name}“ geladen{hint}"
                         )));
                     }
                     Err(error) => self.events.push_back(Event::Error(error)),

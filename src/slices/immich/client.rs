@@ -10,7 +10,7 @@
 //! Asset-Liste kommt stattdessen paginiert aus `POST /api/search/metadata`
 //! mit `albumIds`. Für v2 bleibt der Inline-Pfad als Fallback erhalten.
 
-use std::{fs, io::Read, path::Path, time::Duration};
+use std::{cmp::Ordering, fs, io::Read, path::Path, time::Duration};
 
 use serde::Deserialize;
 use thiserror::Error;
@@ -42,6 +42,10 @@ pub struct Asset {
     pub mime: Option<String>,
     /// `originalFileName`, als Fallback für die Dateiendung.
     pub file_name: Option<String>,
+    /// Aufnahmezeit als RFC3339-Zeichenkette: bevorzugt `fileCreatedAt`
+    /// (Immichs Albumsortierfeld), dann `localDateTime`, dann `createdAt`
+    /// als letzten Notfall. `None`, wenn die API gar kein Datum liefert.
+    pub captured_at: Option<String>,
 }
 
 /// Fehler bei der Kommunikation mit Immich.
@@ -109,6 +113,16 @@ struct AssetDto {
     mime: Option<String>,
     #[serde(default, rename = "originalFileName")]
     file_name: Option<String>,
+    /// Immichs Albumsortierfeld (UTC-Zeitstempel der Aufnahme).
+    #[serde(default, rename = "fileCreatedAt")]
+    file_created_at: Option<String>,
+    /// Timeline-Datum (Ortszeit); nur Fallback, weil pro Asset unterschiedliche
+    /// Zeitzonen-Offsets angenommen werden können.
+    #[serde(default, rename = "localDateTime")]
+    local_date_time: Option<String>,
+    /// Upload-Zeitpunkt; sortiert nur als letzter Notfall danach.
+    #[serde(default, rename = "createdAt")]
+    created_at: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -287,19 +301,26 @@ pub fn list_albums(config: &ImmichConfig) -> Result<Vec<Album>, ClientError> {
     parse_albums(&fetch_text(config, "/api/albums")?)
 }
 
-/// Assets eines Albums, über beide API-Generationen hinweg.
+/// Assets eines Albums, über beide API-Generationen hinweg, **aufsteigend
+/// nach Aufnahmedatum** (ältestes zuerst).
 ///
 /// Immich <= v2 liefert `assets` inline in `GET /api/albums/{id}`.
 /// Immich v3 hat das Feld entfernt; dort wird paginiert
-/// `POST /api/search/metadata` mit `albumIds` benutzt.
+/// `POST /api/search/metadata` mit `albumIds` benutzt. Die Suchantwort folgt
+/// der Album-Einstellung `order` (`desc` = neuestes zuerst); die gewünschte
+/// Buchreihenfolge ist immer aufsteigend, daher wird hier abschließend
+/// unabhängig von der Server-Reihenfolge sortiert.
 pub fn album_assets(config: &ImmichConfig, album_id: &str) -> Result<Vec<Asset>, ClientError> {
     let id = path_segment(album_id)?;
     let detail = fetch_text(config, &format!("/api/albums/{id}?withoutAssets=false"))?;
     let inline = parse_album_assets(&detail)?;
-    if !inline.is_empty() {
-        return Ok(inline);
-    }
-    search_album_assets(config, id)
+    let mut assets = if inline.is_empty() {
+        search_album_assets(config, id)?
+    } else {
+        inline
+    };
+    sort_assets_by_date(&mut assets);
+    Ok(assets)
 }
 
 fn search_album_assets(config: &ImmichConfig, album_id: &str) -> Result<Vec<Asset>, ClientError> {
@@ -337,6 +358,7 @@ pub fn parse_search_page(json: &str) -> Result<SearchPage, ClientError> {
             .into_iter()
             .filter(|item| !item.id.is_empty() && item.kind.eq_ignore_ascii_case("IMAGE"))
             .map(|item| Asset {
+                captured_at: capture_time(&item),
                 id: item.id,
                 mime: item.mime,
                 file_name: item.file_name,
@@ -351,6 +373,158 @@ fn next_page_number(value: &serde_json::Value) -> Option<usize> {
         .as_u64()
         .and_then(|number| usize::try_from(number).ok())
         .or_else(|| value.as_str().and_then(|text| text.parse().ok()))
+}
+
+/// Wählt das erste brauchbare Aufnahmedatum aus der Asset-Antwort.
+///
+/// **Verifiziert gegen Immich 3.4.2:** die Album-Reihenfolge (`order=desc`)
+/// ist exakt `fileCreatedAt` absteigend (0 Verstöße über 279 Assets), während
+/// `localDateTime` 30 Verstöße hat, weil pro Asset unterschiedliche
+/// Zeitzonen-Offsets angenommen werden (hier +1 h bei DSLR-JPEGs, +2 h bei
+/// iPhone-HEICs). Wir sortieren deshalb nach demselben Feld aufsteigend —
+/// das entspricht exakt Immichs Album-Einstellung `order=asc`.
+/// `createdAt` ist nur der Upload-Zeitpunkt (alle 279 Assets innerhalb weniger
+/// Minuten) und wird deshalb zuletzt als Notfall verwendet.
+fn capture_time(dto: &AssetDto) -> Option<String> {
+    [
+        dto.file_created_at.as_deref(),
+        dto.local_date_time.as_deref(),
+        dto.created_at.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .find(|value| !value.trim().is_empty())
+    .map(str::to_owned)
+}
+
+/// Sortiert Assets **aufsteigend nach Aufnahmedatum** (ältestes zuerst).
+///
+/// Die Reihenfolge der Immich-Suche richtet sich nach der Album-Einstellung
+/// `order` (`desc` liefert neuestes zuerst, verifiziert gegen 3.4.2). Wir
+/// sortieren deshalb unabhängig davon selbst. Assets ohne Datum stehen am
+/// Ende; bei identischem Zeitstempel entscheidet die Asset-ID, damit die
+/// Reihenfolge deterministisch und unabhängig von Thread/Server ist.
+pub fn sort_assets_by_date(assets: &mut [Asset]) {
+    assets.sort_by(|left, right| {
+        let a = left.captured_at.as_deref().and_then(timestamp_millis);
+        let b = right.captured_at.as_deref().and_then(timestamp_millis);
+        match (a, b) {
+            (Some(a), Some(b)) => a.cmp(&b).then_with(|| left.id.cmp(&right.id)),
+            (Some(_), None) => Ordering::Less,
+            (None, Some(_)) => Ordering::Greater,
+            (None, None) => left.id.cmp(&right.id),
+        }
+    });
+}
+
+/// RFC3339 → UTC-Millisekunden seit 1970, ohne `chrono`-Dependency.
+///
+/// Akzeptiert `Z`, `±HH:MM`, fehlende Zeitzone (als UTC) und 1–9
+/// Nachkommastellen. Ungültige Werte ergeben `None` (Sortierung ans Ende).
+/// Bewusst eine reine Funktion: keine Systemzeit, keine neue Abhängigkeit.
+#[must_use]
+pub fn timestamp_millis(raw: &str) -> Option<i64> {
+    let bytes = raw.trim().as_bytes();
+    // Feste Positionen: YYYY-MM-DD?HH:MM:SS (19 Zeichen).
+    if bytes.len() < 19 {
+        return None;
+    }
+    let year = digits(bytes, 0, 4)?;
+    let month = digits(bytes, 5, 2)?;
+    let day = digits(bytes, 8, 2)?;
+    let hour = digits(bytes, 11, 2)?;
+    let minute = digits(bytes, 14, 2)?;
+    let second = digits(bytes, 17, 2)?;
+    if bytes[4] != b'-'
+        || bytes[7] != b'-'
+        || (bytes[10] != b'T' && bytes[10] != b't' && bytes[10] != b' ')
+        || bytes[13] != b':'
+        || bytes[16] != b':'
+        || !(1..=12).contains(&month)
+        || !(1..=31).contains(&day)
+        || hour > 23
+        || minute > 59
+        || second > 60
+    {
+        return None;
+    }
+
+    let mut cursor = 19;
+    let millis = if bytes.get(cursor) == Some(&b'.') {
+        cursor += 1;
+        let start = cursor;
+        while cursor < bytes.len() && bytes[cursor].is_ascii_digit() {
+            cursor += 1;
+        }
+        let fraction_len = cursor - start;
+        if fraction_len == 0 || fraction_len > 9 {
+            return None;
+        }
+        let mut fraction = 0_i64;
+        for byte in bytes[start..cursor].iter().take(3) {
+            fraction = fraction * 10 + i64::from(byte - b'0');
+        }
+        for _ in fraction_len..3 {
+            fraction *= 10;
+        }
+        fraction
+    } else {
+        0_i64
+    };
+
+    // Zeitzonen-Offset in Minuten; `Z`/keine Angabe = UTC.
+    let mut offset_minutes = 0_i64;
+    match bytes.get(cursor) {
+        Some(b'Z' | b'z') => cursor += 1,
+        Some(b'+' | b'-') => {
+            let sign = if bytes[cursor] == b'-' { -1 } else { 1 };
+            if cursor + 6 > bytes.len() {
+                return None;
+            }
+            let offset_hour = digits(bytes, cursor + 1, 2)?;
+            let offset_minute = digits(bytes, cursor + 4, 2)?;
+            if bytes[cursor + 3] != b':' || offset_hour > 23 || offset_minute > 59 {
+                return None;
+            }
+            offset_minutes = sign * (offset_hour * 60 + offset_minute);
+            cursor += 6;
+        }
+        Some(_) => return None,
+        None => {}
+    }
+    if cursor != bytes.len() {
+        return None;
+    }
+
+    let base = days_from_civil(year, month, day) * 86_400_000
+        + hour * 3_600_000
+        + minute * 60_000
+        + second * 1000
+        + millis;
+    Some(base - offset_minutes * 60_000)
+}
+
+/// Liest genau `len` ASCII-Ziffern ab `start`.
+fn digits(bytes: &[u8], start: usize, len: usize) -> Option<i64> {
+    let slice = bytes.get(start..start + len)?;
+    if !slice.iter().all(u8::is_ascii_digit) {
+        return None;
+    }
+    Some(
+        slice
+            .iter()
+            .fold(0_i64, |value, byte| value * 10 + i64::from(byte - b'0')),
+    )
+}
+
+/// Tage seit 1970-01-01 für ein Gregorianisches Datum (Hinnant, ohne Crate).
+fn days_from_civil(year: i64, month: i64, day: i64) -> i64 {
+    let y = year - i64::from(month <= 2);
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let doy = (153 * (month + if month > 2 { -3 } else { 9 }) + 2) / 5 + day - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
 }
 
 /// `GET /api/assets/{id}/original` — vollständige Bytes in eine Cache-Datei.
@@ -399,6 +573,7 @@ pub fn parse_album_assets(json: &str) -> Result<Vec<Asset>, ClientError> {
         .into_iter()
         .filter(|dto| !dto.id.is_empty() && dto.kind.eq_ignore_ascii_case("IMAGE"))
         .map(|dto| Asset {
+            captured_at: capture_time(&dto),
             id: dto.id,
             mime: dto.mime,
             file_name: dto.file_name,

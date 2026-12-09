@@ -57,6 +57,16 @@ Album-Einstellung `order` des Servers wird bewusst ignoriert. Videos bleiben
 außen vor; HEIC/RAW/AVIF werden **nicht** mehr übersprungen (siehe Lazy
 Loading). Die Statuszeile muss `n von m` und Fehler/Gründe benennen.
 
+**Auto-Modus (Beschluss 2026-12-09, ausdrückliche Nutzer-Freigabe):** Der Button
+„Auto-Modus" erzeugt Sektionen aus der zuletzt geöffneten Ordner- oder
+Immich-Quelle. Standard ist die hybride Gruppierung nach Aufnahmedatum (kleine
+benachbarte Tage zusammenführen, große Tage teilen), alternativ feste
+Bildanzahl. Standardmäßig werden nur unbenutzte Bilder verwendet und neue
+Sektionen angehängt; Seitenzahlen werden aus „Fotos pro Seite" berechnet. Bei
+Immich müssen die Finalbilder vor dem Sektionsaufbau materialisiert werden —
+Vorschaubilder dürfen nicht in Sektionen oder Export landen. Der komplette Lauf
+ist ein Undo-Schritt. Siehe `docs/VALIDATION.md` L1.21.
+
 ## 2. Harte Verben — NIEMALS tun
 
 - ❌ **Kein Strecken und kein destruktives Cropping.** Fotos werden nie verzerrt und die

@@ -152,6 +152,11 @@ impl UiState {
                     outcomes.push(Outcome::Info(format!("{count} Alben aus Immich geladen")));
                 }
                 WorkResult::Album { name, preview } => {
+                    let capture_dates = preview
+                        .catalog
+                        .iter()
+                        .map(|entry| (entry.path.clone(), entry.captured_on.clone()))
+                        .collect();
                     self.catalog = preview
                         .catalog
                         .iter()
@@ -169,6 +174,7 @@ impl UiState {
                         album_name: name,
                         total: preview.total,
                         failed: preview.failed,
+                        capture_dates,
                     });
                 }
                 WorkResult::Progress { done, total } => {

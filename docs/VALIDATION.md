@@ -248,6 +248,39 @@ einzelnen „Wahrheitszahl".
     und sendet erst beim Loslassen ein Event. Klick ohne Ziehen wählt weiterhin
     das Foto aus; „Bildausschnitt zurücksetzen“ setzt `(0.5, 0.5)`.
 
+### L1.21 — Auto-Modus (Beschluss 2026-12-09)
+
+Der Slice `auto` erzeugt Sektionen aus der zuletzt geöffneten Quelle. Geprüft wird
+ohne GUI und ohne echte Immich-Instanz:
+
+23. **Quellenauswahl:** Nur Einträge der aktuellen Quelle werden verwendet;
+    zusätzlich eingeblendete, bereits benutzte Projektbilder zählen nicht dazu.
+    Pfad-Dedupe ist stabil, standardmäßig werden benutzte Bilder herausgefiltert.
+24. **Datumsgruppierung:** Aufnahmetage sind aufsteigend geordnet, undatierte
+    Bilder stehen am Ende. Kleine benachbarte Tage werden bis `min_photos`
+    zusammengeführt, große Tage bei `max_photos` geteilt. Undatierte Bilder
+    werden nicht mit datierten Tagen vermischt.
+25. **Feste Bildanzahl:** chronologische Blöcke der Größe `max_photos`, der
+    letzte Block darf kleiner sein. Die Reihenfolge bleibt innerhalb des Tages
+    durch den Pfad deterministisch.
+26. **Seiten und Namen:** `pages = ceil(Fotos / photos_per_page)`, geklemmt auf
+    mindestens eine Seite. Datumsnamen verwenden `TT.MM.JJJJ` bzw. Datumsbereiche;
+    geteilte gleichnamige Tage erhalten `(1/2)`, `(2/2)`.
+27. **Import:** Der Auto-Modus benutzt denselben `photo_from_path`-Pfad wie der
+    manuelle Import. Defekte Bilder werden übersprungen; es entstehen keine
+    leeren Sektionen. Mindestens ein erfolgreiches Bild markiert das Buch dirty
+    und fordert ein neues Layout an.
+28. **Immich:** Vor dem Auto-Lauf werden alle ausgewählten Immich-Pfade
+    materialisiert. Fehlgeschlagene Downloads werden ausgelassen; erfolgreiche
+    Finalbilder ersetzen die Vorschauen am identischen Pfad. Der Lauf ist ein
+    einzelner Undo-Schritt.
+
+Die zugehörigen Tests liegen in `src/slices/auto/use_case.rs`,
+`tests/auto_create.rs`, `src/slices/photos/tests.rs`,
+`src/slices/photos/exif.rs` und `src/slices/immich/tests.rs`. Der tatsächliche
+Download einer großen Album-Menge
+und die Qualität der Immich-HEIC-Previews bleiben **L4 / menschliche Abnahme**.
+
 ## L2 — `.mcfx`-Export
 
 ### `cargo test --test export_roundtrip`

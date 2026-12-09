@@ -12,7 +12,7 @@
 //! gültig (AGENTS.md §1/§2).
 
 use std::{
-    collections::{HashSet, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     fs,
     path::{Path, PathBuf},
     sync::{
@@ -51,6 +51,8 @@ pub struct CatalogEntry {
     /// true ⇒ `/original` nachladen. false ⇒ HEIC/RAW/AVIF: Immichs großes
     /// Preview-JPEG ist bereits das server-seitig konvertierte Finalbild.
     pub needs_original: bool,
+    /// Lokaler Aufnahmetag (`YYYY-MM-DD`) für den Auto-Modus.
+    pub captured_on: Option<String>,
 }
 
 /// Vorschaubilder eines Albums liegen bereit.
@@ -108,6 +110,8 @@ pub enum Outcome {
         total: usize,
         /// Fehlgeschlagene Vorschaubild-Downloads.
         failed: usize,
+        /// Pfad → lokaler Aufnahmetag für die Auto-Gruppierung.
+        capture_dates: HashMap<PathBuf, Option<String>>,
     },
 }
 
@@ -264,6 +268,7 @@ pub(crate) fn load_previews_into(
             path: path.clone(),
             asset_id: asset.id.clone(),
             needs_original: client::needs_original(asset),
+            captured_on: asset.captured_on.clone(),
         });
         jobs.push_back((asset.id.clone(), path));
     }

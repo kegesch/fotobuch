@@ -1,4 +1,7 @@
-use std::collections::VecDeque;
+use std::{
+    collections::{HashMap, VecDeque},
+    path::PathBuf,
+};
 
 use crate::{
     kernel::{
@@ -127,4 +130,32 @@ fn reorder_photos() {
         &mut ui,
     );
     assert_eq!(state.book.sections[0].photos[0].id.as_str(), "b");
+}
+
+#[test]
+fn source_photos_excludes_used_entries_and_accepts_source_dates() {
+    let mut ui = UiState::default();
+    let source_path = PathBuf::from("C:/Bilder/quelle.jpg");
+    let used_path = PathBuf::from("C:/Bilder/benutzt.jpg");
+    ui.library.push(super::ui::LibraryEntry {
+        id: crate::kernel::model::PhotoId::from_literal("lib-source"),
+        path: source_path.clone(),
+        captured_on: None,
+        capture_date_loaded: false,
+        in_source: true,
+    });
+    ui.library.push(super::ui::LibraryEntry {
+        id: crate::kernel::model::PhotoId::from_literal("lib-used"),
+        path: used_path,
+        captured_on: Some("2026-12-08".to_owned()),
+        capture_date_loaded: true,
+        in_source: false,
+    });
+    let dates = HashMap::from([(source_path.clone(), Some("2026-12-09".to_owned()))]);
+    use_case::set_capture_dates(&mut ui, &dates);
+
+    let source = use_case::source_photos(&mut ui);
+    assert_eq!(source.len(), 1);
+    assert_eq!(source[0].path, source_path);
+    assert_eq!(source[0].captured_on.as_deref(), Some("2026-12-09"));
 }

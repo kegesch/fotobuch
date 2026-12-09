@@ -40,6 +40,14 @@ const MAX_COLUMNS: f32 = 8.0;
 pub struct LibraryEntry {
     pub id: PhotoId,
     pub path: PathBuf,
+    /// Aufnahmetag (`YYYY-MM-DD`) aus EXIF oder Immich-Metadaten.
+    pub captured_on: Option<String>,
+    /// true ⇒ das EXIF-Datum wurde schon gelesen (oder die Quelle hat keines).
+    /// Verhindert, dass jeder Frame alle Originaldateien erneut liest.
+    pub capture_date_loaded: bool,
+    /// true ⇒ kommt aus der zuletzt geöffneten Quelle. Bereits im Buch benutzte
+    /// Bilder aus anderen Quellen werden nur zusätzlich angezeigt.
+    pub in_source: bool,
 }
 
 /// UI-Zustand des `photos`-Slices (gehört zum Slice, nicht zum Kernel).

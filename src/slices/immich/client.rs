@@ -46,6 +46,9 @@ pub struct Asset {
     /// (Immichs Albumsortierfeld), dann `localDateTime`, dann `createdAt`
     /// als letzten Notfall. `None`, wenn die API gar kein Datum liefert.
     pub captured_at: Option<String>,
+    /// Lokaler Aufnahmetag (`YYYY-MM-DD`) für die Auto-Gruppierung. Bevorzugt
+    /// wird `localDateTime`, damit ein UTC-Datum die Tagesgrenze nicht verschiebt.
+    pub captured_on: Option<String>,
 }
 
 /// Fehler bei der Kommunikation mit Immich.
@@ -396,6 +399,7 @@ pub fn parse_search_page(json: &str) -> Result<SearchPage, ClientError> {
             .into_iter()
             .filter(|item| !item.id.is_empty() && item.kind.eq_ignore_ascii_case("IMAGE"))
             .map(|item| Asset {
+                captured_on: capture_day(&item),
                 captured_at: capture_time(&item),
                 id: item.id,
                 mime: item.mime,
@@ -433,6 +437,48 @@ fn capture_time(dto: &AssetDto) -> Option<String> {
     .flatten()
     .find(|value| !value.trim().is_empty())
     .map(str::to_owned)
+}
+
+/// Wählt den lokalen Kalendertag für die Auto-Gruppierung. Die Sortierung
+/// bleibt bewusst bei `fileCreatedAt`; hier darf `localDateTime` den Vorzug
+/// bekommen, weil es den tatsächlichen Aufnahmetag ohne UTC-Verschiebung trägt.
+fn capture_day(dto: &AssetDto) -> Option<String> {
+    [
+        dto.local_date_time.as_deref(),
+        dto.file_created_at.as_deref(),
+        dto.created_at.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .find_map(date_prefix)
+}
+
+fn date_prefix(raw: &str) -> Option<String> {
+    let bytes = raw.trim().as_bytes();
+    if bytes.len() < 10
+        || bytes[4] != b'-'
+        || bytes[7] != b'-'
+        || !bytes[..4].iter().all(u8::is_ascii_digit)
+        || !bytes[5..7].iter().all(u8::is_ascii_digit)
+        || !bytes[8..10].iter().all(u8::is_ascii_digit)
+    {
+        return None;
+    }
+    let year = raw[0..4].parse::<u16>().ok()?;
+    let month = raw[5..7].parse::<u8>().ok()?;
+    let day = raw[8..10].parse::<u8>().ok()?;
+    let leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+    let max_day = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return None,
+    };
+    if day == 0 || day > max_day {
+        return None;
+    }
+    Some(format!("{year:04}-{month:02}-{day:02}"))
 }
 
 /// Sortiert Assets **aufsteigend nach Aufnahmedatum** (ältestes zuerst).
@@ -640,6 +686,7 @@ pub fn parse_album_assets(json: &str) -> Result<Vec<Asset>, ClientError> {
         .into_iter()
         .filter(|dto| !dto.id.is_empty() && dto.kind.eq_ignore_ascii_case("IMAGE"))
         .map(|dto| Asset {
+            captured_on: capture_day(&dto),
             captured_at: capture_time(&dto),
             id: dto.id,
             mime: dto.mime,

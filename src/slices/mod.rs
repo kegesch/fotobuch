@@ -1,6 +1,7 @@
 //! Vertical Slices. Jeder Slice besitzt UI + Logik + Persistenz + Tests und
 //! importiert ausschließlich `kernel` sowie externe Crates — nie einen anderen Slice.
 
+pub mod auto;
 pub mod crops;
 pub mod export_cewe;
 pub mod immich;

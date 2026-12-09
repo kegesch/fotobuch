@@ -62,6 +62,19 @@ Gleichzeitig meldet die Statuszeile `n von m Bild-Assets` und weist
 `assetCount=286`) sind es 279 Bild-Assets + 8 Videos, davon 167 HEIC und
 112 JPEG ⇒ damals genau 112 Bilder in der Ablage.
 
+**Neu (2026-12-09): Auto-Modus.** Über „Auto-Modus" in der Kopfzeile werden aus
+der zuletzt geöffneten Bildquelle Sektionen erzeugt. Standard ist eine hybride
+Gruppierung nach **Aufnahmedatum**: kleine benachbarte Tage werden bis zur
+Mindestgröße zusammengeführt, große Tage bei der maximalen Sektionsgröße
+geteilt. Alternativ gibt es chronologische Blöcke mit fester Bildanzahl. Die
+Seitenzahl wird aus „Fotos pro Seite" berechnet; standardmäßig werden nur noch
+nicht benutzte Bilder verwendet und neue Sektionen angehängt. Ordner liefern
+den Tag aus EXIF (`DateTimeOriginal`/`DateTimeDigitized`/`DateTime`), Immich aus
+`localDateTime` mit Fallback auf `fileCreatedAt`. Bei Immich werden die
+Finalbilder **vor** dem Sektionsaufbau atomar nachgeladen, damit keine
+Vorschaubilder in den Export gelangen. Der komplette Lauf ist ein Undo-Schritt.
+Details: [`docs/VALIDATION.md`](docs/VALIDATION.md) L1.21.
+
 **Neu (2026-12-09): Crop-Mittelpunkt verschieben.** In der Doppelseiten-Vorschau
 lässt sich jedes bildgefüllte Foto mit gedrückter Maustaste innerhalb seines
 Rahmens ziehen. Der dadurch bestimmte Bildmittelpunkt wird pro Foto in der

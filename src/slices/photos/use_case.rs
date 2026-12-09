@@ -8,14 +8,15 @@
 //! `open_folder` ersetzt die Ablage durch einen Ordner-Scan.
 
 use std::{
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
     fs,
+    hash::BuildHasher,
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
 };
 
 use crate::kernel::{
-    events::{Event, ThumbData},
+    events::{AutoSourcePhoto, Event, ThumbData},
     model::{CropCenter, Photo, PhotoId},
     state::AppState,
 };
@@ -45,19 +46,9 @@ pub fn handle(
                     if section.photos.iter().any(|photo| photo.path == *path) {
                         continue;
                     }
-                    let dimensions = image_dimensions(path);
-                    match dimensions {
-                        Ok((width, height)) => {
-                            let exif_rot = super::exif::orientation_from_path(path).unwrap_or(0);
-                            section.photos.push(Photo {
-                                id: next_id(),
-                                path: path.clone(),
-                                px: (width, height),
-                                exif_rot,
-                                weight: crate::kernel::model::Weight::Medium,
-                                span: false,
-                                crop_center: CropCenter::default(),
-                            });
+                    match photo_from_path(path) {
+                        Ok(photo) => {
+                            section.photos.push(photo);
                             added += 1;
                         }
                         Err(error) => {
@@ -113,6 +104,25 @@ pub fn handle(
     }
 }
 
+/// Erzeugt ein vollständiges `Photo` aus einer Datei.
+///
+/// Wird vom normalen Import und vom Auto-Modus benutzt, damit Maße, EXIF und
+/// Standardwerte identisch bleiben. Bei Immich muss die Datei vorher
+/// materialisiert worden sein.
+pub fn photo_from_path(path: &Path) -> Result<Photo, String> {
+    let (width, height) = image_dimensions(path)?;
+    let exif_rot = super::exif::orientation_from_path(path).unwrap_or(0);
+    Ok(Photo {
+        id: next_id(),
+        path: path.to_path_buf(),
+        px: (width, height),
+        exif_rot,
+        weight: crate::kernel::model::Weight::Medium,
+        span: false,
+        crop_center: CropCenter::default(),
+    })
+}
+
 /// Ergänzt die Ablage um alle Pfade, die im Buch bereits einer Sektion
 /// zugeordnet sind. Idempotent (Pfad-Dedupe), wird jeden Frame aufgerufen.
 pub fn sync_used(ui: &mut UiState, state: &AppState) {
@@ -122,7 +132,7 @@ pub fn sync_used(ui: &mut UiState, state: &AppState) {
         .iter()
         .flat_map(|section| section.photos.iter().map(|photo| photo.path.clone()))
         .collect();
-    add_paths(ui, &used);
+    add_paths(ui, &used, false);
 }
 
 /// Öffnet einen Ordner: die Ablage wird durch alle Bilddateien dieses Ordners
@@ -143,13 +153,52 @@ pub fn open_folder(ui: &mut UiState, state: &AppState, folder: &Path) -> Result<
     // Neue Einträge erhalten neue IDs; alte Texturen werden nicht mehr
     // referenziert und würden sich bei jedem Ordner-Wechsel ansammeln.
     ui.textures.clear();
-    add_paths(ui, &found);
+    add_paths(ui, &found, true);
     sync_used(ui, state);
     Ok(count)
 }
 
+/// Überschreibt die Aufnahmetage der Ablage mit Source-Metadaten (z. B. aus
+/// Immich). EXIF-Daten aus heruntergeladenen Vorschaubildern bleiben erhalten,
+/// wenn die Quelle kein Datum liefert.
+pub fn set_capture_dates<S: BuildHasher>(
+    ui: &mut UiState,
+    dates: &HashMap<PathBuf, Option<String>, S>,
+) {
+    for entry in &mut ui.library {
+        if let Some(date) = dates.get(&entry.path) {
+            entry.capture_date_loaded = true;
+            if let Some(date) = date {
+                entry.captured_on = Some(date.clone());
+            }
+        }
+    }
+}
+
+/// Liefert nur die Bilder der zuletzt geöffneten Quelle, nicht die zusätzlich
+/// eingeblendeten, bereits benutzten Projektbilder.
+///
+/// EXIF-Daten werden erst beim ersten Auto-Modus-Aufruf gelesen und danach im
+/// Ablage-Eintrag gemerkt.
+pub fn source_photos(ui: &mut UiState) -> Vec<AutoSourcePhoto> {
+    for entry in &mut ui.library {
+        if entry.in_source && !entry.capture_date_loaded {
+            entry.captured_on = super::exif::capture_date_from_path(&entry.path);
+            entry.capture_date_loaded = true;
+        }
+    }
+    ui.library
+        .iter()
+        .filter(|entry| entry.in_source)
+        .map(|entry| AutoSourcePhoto {
+            path: entry.path.clone(),
+            captured_on: entry.captured_on.clone(),
+        })
+        .collect()
+}
+
 /// Fügt Pfade mit einer stabilen Thumbnail-ID in die Ablage ein, ohne Duplikate.
-fn add_paths(ui: &mut UiState, paths: &[PathBuf]) {
+fn add_paths(ui: &mut UiState, paths: &[PathBuf], in_source: bool) {
     for path in paths {
         if ui.library.iter().any(|entry| entry.path == *path) {
             continue;
@@ -157,6 +206,9 @@ fn add_paths(ui: &mut UiState, paths: &[PathBuf]) {
         ui.library.push(LibraryEntry {
             id: next_id(),
             path: path.clone(),
+            captured_on: None,
+            capture_date_loaded: false,
+            in_source,
         });
     }
 }

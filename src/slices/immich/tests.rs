@@ -30,6 +30,7 @@ fn asset(mime: Option<&str>, file_name: Option<&str>) -> Asset {
         mime: mime.map(str::to_owned),
         file_name: file_name.map(str::to_owned),
         captured_at: None,
+        captured_on: None,
     }
 }
 
@@ -39,6 +40,7 @@ fn dated_asset(id: &str, captured_at: Option<&str>) -> Asset {
         mime: Some("image/jpeg".to_owned()),
         file_name: None,
         captured_at: captured_at.map(str::to_owned),
+        captured_on: captured_at.map(|value| value.get(..10).unwrap_or_default().to_owned()),
     }
 }
 
@@ -243,12 +245,14 @@ fn dir_and_snapshot_keys_are_stable() {
         mime: None,
         file_name: None,
         captured_at: None,
+        captured_on: None,
     }];
     let two = vec![Asset {
         id: "b".to_owned(),
         mime: None,
         file_name: None,
         captured_at: None,
+        captured_on: None,
     }];
     assert_eq!(use_case::snapshot_key(&one), use_case::snapshot_key(&one));
     assert_ne!(use_case::snapshot_key(&one), use_case::snapshot_key(&two));
@@ -441,6 +445,20 @@ fn capture_time_uses_immich_album_sort_field_and_falls_back() {
 }
 
 #[test]
+fn capture_day_prefers_local_date_and_falls_back_to_file_created_at() {
+    let local = r#"{"assets":{"items":[{"id":"i1","type":"IMAGE",
+        "localDateTime":"2026-07-24T23:30:00+02:00",
+        "fileCreatedAt":"2026-07-24T21:30:00.000Z"}]}}"#;
+    let page = client::parse_search_page(local).expect("gueltiges JSON");
+    assert_eq!(page.assets[0].captured_on.as_deref(), Some("2026-07-24"));
+
+    let utc = r#"{"assets":{"items":[{"id":"i2","type":"IMAGE",
+        "fileCreatedAt":"2026-07-25T21:30:00.000Z"}]}}"#;
+    let page = client::parse_search_page(utc).expect("gueltiges JSON");
+    assert_eq!(page.assets[0].captured_on.as_deref(), Some("2026-07-25"));
+}
+
+#[test]
 fn assets_are_sorted_oldest_first_with_deterministic_ties() {
     let mut assets = vec![
         dated_asset("neu", Some("2026-08-09T19:39:49.000Z")),
@@ -606,6 +624,7 @@ fn test_entry(dir: &std::path::Path, needs_original: bool) -> use_case::CatalogE
         path: dir.join("00000-asset-1.jpg"),
         asset_id: "asset-1".to_owned(),
         needs_original,
+        captured_on: None,
     }
 }
 
@@ -749,6 +768,7 @@ fn load_previews_never_overwrites_an_existing_final_file() {
     let first =
         use_case::load_previews_into(&config, &album, &root, &progress).expect("erster Lauf");
     assert_eq!((first.count, first.total, first.failed), (1, 1, 0));
+    assert_eq!(first.catalog[0].captured_on.as_deref(), Some("2026-07-24"));
     let path = first.catalog[0].path.clone();
     assert_eq!(
         fs::read(&path).expect("Bytes lesen"),

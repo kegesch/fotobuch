@@ -19,13 +19,13 @@ use std::{
 use eframe::egui;
 use fotobuch::{
     kernel::{
-        events::Event,
+        events::{AutoOptions, AutoSourcePhoto, Event},
         model::{PhotoId, SectionId},
         state::AppState,
     },
     slices::{
-        crops, export_cewe, immich, layout, photos, preview, project, sections, settings, spans,
-        weights,
+        auto, crops, export_cewe, immich, layout, photos, preview, project, sections, settings,
+        spans, weights,
     },
 };
 
@@ -41,6 +41,14 @@ struct PendingAdd {
     remaining: HashMap<PathBuf, Option<bool>>,
 }
 
+/// Ein Auto-Modus-Lauf, der bei Immich noch auf die Finalbilder wartet.
+struct PendingAuto {
+    options: AutoOptions,
+    source: Vec<AutoSourcePhoto>,
+    /// `None` = noch offen, `Some(true)` = bereit, `Some(false)` = Fehler.
+    remaining: HashMap<PathBuf, Option<bool>>,
+}
+
 /// Die App: gemeinsamer State, Event-Queue und UI-Zustände der Slices.
 #[derive(Default)]
 struct App {
@@ -49,13 +57,17 @@ struct App {
     project_ui: project::ui::UiState,
     photos_ui: photos::ui::UiState,
     immich_ui: immich::ui::UiState,
+    auto_ui: auto::ui::UiState,
     preview_ui: preview::ui::UiState,
     show_settings: bool,
     show_export: bool,
+    show_auto: bool,
     /// Ausgewähltes Foto für die Bildoptionen (transienter UI-Zustand).
     selected: Option<(SectionId, PhotoId)>,
     /// Drops, die auf ihre nachgeladenen Finalbilder warten.
     pending_adds: Vec<PendingAdd>,
+    /// Auto-Läufe, die auf ihre nachgeladenen Immich-Finalbilder warten.
+    pending_autos: Vec<PendingAuto>,
 }
 
 impl App {
@@ -104,11 +116,77 @@ impl App {
         }
     }
 
+    /// Startet den Auto-Modus. Immich-Quellen werden zuerst materialisiert,
+    /// damit keine kleinen Vorschaubilder in Sektionen oder Export gelangen.
+    fn start_auto(&mut self, options: AutoOptions) {
+        if !self.pending_autos.is_empty() {
+            self.events.push_back(Event::Notify(
+                "Ein Auto-Modus-Lauf läuft bereits".to_owned(),
+            ));
+            return;
+        }
+        let source = photos::use_case::source_photos(&mut self.photos_ui);
+        let selected = auto::use_case::select_source(&options, &source, &self.state);
+        if selected.is_empty() {
+            self.events.push_back(Event::Error(
+                "Keine passenden Bilder in der zuletzt geöffneten Quelle".to_owned(),
+            ));
+            return;
+        }
+        let immich_paths: Vec<PathBuf> = selected
+            .iter()
+            .filter(|item| self.immich_ui.is_immich_path(&item.path))
+            .map(|item| item.path.clone())
+            .collect();
+        if immich_paths.is_empty() {
+            self.run_auto(&options, &selected);
+            return;
+        }
+        match self.immich_ui.materialize(&immich_paths) {
+            Ok(awaited) => {
+                if awaited.is_empty() {
+                    self.run_auto(&options, &selected);
+                    return;
+                }
+                self.events.push_back(Event::Notify(format!(
+                    "{} Immich-Original(e) werden für den Auto-Modus nachgeladen …",
+                    awaited.len()
+                )));
+                let remaining = awaited.iter().map(|path| (path.clone(), None)).collect();
+                self.pending_autos.push(PendingAuto {
+                    options,
+                    source: selected,
+                    remaining,
+                });
+            }
+            Err(message) => self.events.push_back(Event::Error(message)),
+        }
+    }
+
+    /// Führt die eigentliche Sektionsbildung nach abgeschlossenem Materializen aus.
+    fn run_auto(&mut self, options: &AutoOptions, source: &[AutoSourcePhoto]) {
+        let before = self.state.book.clone();
+        auto::use_case::create(
+            options,
+            source,
+            &mut self.state,
+            &mut self.events,
+            photos::use_case::photo_from_path,
+        );
+        if self.state.book != before {
+            self.project_ui.push_undo(&before);
+        }
+    }
+
     /// Verarbeitet alle anstehenden Events, bis die Queue leer ist.
     fn drain_events(&mut self) {
         while let Some(event) = self.events.pop_front() {
             let event = match event {
                 Event::PhotosAdd(section_id, paths) => self.intercept_photos_add(section_id, paths),
+                Event::AutoCreateRequested(options) => {
+                    self.start_auto(options);
+                    None
+                }
                 other => Some(other),
             };
             let Some(event) = event else {
@@ -204,8 +282,10 @@ impl eframe::App for App {
                     album_name,
                     total,
                     failed,
+                    capture_dates,
                 } => match photos::use_case::open_folder(&mut self.photos_ui, &self.state, &dir) {
                     Ok(loaded) => {
+                        photos::use_case::set_capture_dates(&mut self.photos_ui, &capture_dates);
                         let hint = if failed > 0 {
                             format!(" ({failed} Vorschaubilder fehlgeschlagen)")
                         } else {
@@ -241,6 +321,11 @@ impl eframe::App for App {
                     *slot = Some(success);
                 }
             }
+            for pending in &mut self.pending_autos {
+                if let Some(slot) = pending.remaining.get_mut(&path) {
+                    *slot = Some(success);
+                }
+            }
         }
         let mut finished = Vec::new();
         for (index, pending) in self.pending_adds.iter().enumerate() {
@@ -268,6 +353,29 @@ impl eframe::App for App {
             self.pending_adds.remove(index);
         }
 
+        let mut finished_autos = Vec::new();
+        for (index, pending) in self.pending_autos.iter().enumerate() {
+            if pending.remaining.values().all(Option::is_some) {
+                let ready: Vec<AutoSourcePhoto> = pending
+                    .source
+                    .iter()
+                    .filter(|item| {
+                        pending
+                            .remaining
+                            .get(&item.path)
+                            .and_then(|slot| *slot)
+                            .unwrap_or(true)
+                    })
+                    .cloned()
+                    .collect();
+                finished_autos.push((index, pending.options.clone(), ready));
+            }
+        }
+        for (index, options, source) in finished_autos.into_iter().rev() {
+            self.pending_autos.remove(index);
+            self.run_auto(&options, &source);
+        }
+
         self.drain_events();
         layout::use_case::tick(&self.state, &mut self.events);
         self.drain_events();
@@ -276,6 +384,7 @@ impl eframe::App for App {
         egui::TopBottomPanel::top("top").show(ctx, |ui| {
             project::ui::ui(ui, &self.state, &mut self.events, &self.project_ui);
             ui.horizontal(|ui| {
+                ui.toggle_value(&mut self.show_auto, "Auto-Modus");
                 ui.toggle_value(&mut self.show_settings, "Einstellungen");
                 ui.toggle_value(&mut self.show_export, "Export (.mcfx)");
                 let color = if self.state.status_is_error {
@@ -310,6 +419,25 @@ impl eframe::App for App {
             );
         });
 
+        if self.show_auto {
+            let mut open = self.show_auto;
+            let source = photos::use_case::source_photos(&mut self.photos_ui);
+            let busy = !self.pending_autos.is_empty() || self.immich_ui.is_busy();
+            egui::Window::new("Auto-Modus")
+                .open(&mut open)
+                .default_width(420.0)
+                .show(ctx, |ui| {
+                    auto::ui::ui(
+                        ui,
+                        &self.state,
+                        &mut self.events,
+                        &mut self.auto_ui,
+                        &source,
+                        busy,
+                    );
+                });
+            self.show_auto = open;
+        }
         if self.show_settings {
             let mut open = self.show_settings;
             egui::Window::new("Einstellungen")
@@ -354,7 +482,7 @@ impl eframe::App for App {
         // eframe geht ohne explizite Anforderung in den Wartezustand; ein
         // Hintergrundauftrag des Immich-Slices würde sonst sein Ergebnis nie
         // abholen (endloses Spinner). Solange ein Auftrag läuft: repainten.
-        if self.immich_ui.is_busy() {
+        if self.immich_ui.is_busy() || !self.pending_autos.is_empty() {
             ctx.request_repaint();
         }
     }

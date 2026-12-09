@@ -16,6 +16,48 @@ pub struct ThumbData {
     pub rgba: Arc<Vec<u8>>,
 }
 
+/// Strategie, mit der der Auto-Modus die Bildquelle in Sektionen zerlegt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AutoGrouping {
+    /// Aufnahmedatum als Hauptkriterium; kleine benachbarte Tage werden
+    /// zusammengeführt, große Tage bei `max_photos` geteilt.
+    ByDay,
+    /// Chronologische Blöcke mit genau `max_photos` Bildern (außer am Ende).
+    ByCount,
+}
+
+/// Optionen eines Auto-Modus-Laufs. Die Werte werden vor der Verwendung
+/// geklemmt; die UI bleibt damit auch bei manuell veränderten Feldern sicher.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AutoOptions {
+    pub grouping: AutoGrouping,
+    pub min_photos: usize,
+    pub max_photos: usize,
+    pub photos_per_page: u16,
+    /// Nur Bilder, die noch in keiner Sektion verwendet werden.
+    pub only_unused: bool,
+}
+
+impl Default for AutoOptions {
+    fn default() -> Self {
+        Self {
+            grouping: AutoGrouping::ByDay,
+            min_photos: 8,
+            max_photos: 30,
+            photos_per_page: 6,
+            only_unused: true,
+        }
+    }
+}
+
+/// Ein Bild der zuletzt geöffneten Quelle mit optionalem Aufnahmedatum
+/// (`YYYY-MM-DD`). Der Pfad bleibt der Schlüssel zur Bilder-Ablage.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AutoSourcePhoto {
+    pub path: PathBuf,
+    pub captured_on: Option<String>,
+}
+
 /// Ein Event im `VecDeque`-Bus aus `main.rs`.
 #[derive(Clone, Debug)]
 pub enum Event {
@@ -42,6 +84,10 @@ pub enum Event {
     SectionMove { from: usize, to: usize },
     /// Seitenanzahl einer Sektion ändern.
     SectionPagesChanged(SectionId, u16),
+
+    // auto
+    /// Sektionen aus der zuletzt geöffneten Bildquelle automatisch erstellen.
+    AutoCreateRequested(AutoOptions),
 
     // photos
     /// Fotos von der Platte hinzufügen.

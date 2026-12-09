@@ -9,9 +9,9 @@
 `.mcfx`-Export, Undo/Redo, L1-Goldens + L2-Roundtrip grün). **Nicht abgeschlossen:**
 L3 — `validation/probe_result.toml` muss von einem Menschen in dm Fotowelt 8.1.3
 gefüllt werden. Ohne diese Datei gilt ausschließlich:
-*„Headless validiert (L0–L2), GUI-Öffnen in dm ausstehend."* Das L2-Orakel
-(`cewe2pdf`) ist auf dieser Maschine nicht verfügbar und wird nie als „bestanden"
-gemeldet.
+*„Headless validiert (L0–L2), GUI-Öffnen in dm ausstehend.“* Das L2-Orakel
+(`cewe2pdf` + `pdfinfo`) ist seit 2026-12-09 installiert und mit einem
+Upstream-Fixture gesmoket; das ist kein Nachweis für einen dm-kompatiblen Export.
 
 **Neu (2026-12-03, M4+): Doppelseiten & Falz-Streifen.** Zwei Seiten gehören
 immer zusammen: die Vorschau zeigt das ganze Buch als **globale** Folge von
@@ -113,9 +113,11 @@ HEIC-Finalbilder sind 1440×1920 JPEG — Qualität für große Rahmen bleibt L4
 > 16.2 Default. `scripts/l0.ps1` erkennt die aktive Toolchain und verlangt `gcc.exe` nur noch
 > bei `*-windows-gnu`.
 >
-> ⚠️ **Noch nicht verfügbar:** echtes **Python** (`python.exe` ist nur der Microsoft-Store-Stub)
-> und damit das L2-Oracle `cewe2pdf`. Das wird erst ab **M3b** gebraucht und ist bis dahin im
-> Report als `nicht verfügbar` zu führen — nie als „bestanden".
+> ✅ **L2-Oracle (2026-12-09):** Python **3.12.1** in
+> `C:\tools\cewe2pdf\.venv`, `cewe2pdf` **1.1 / build 288** (`60001a8`),
+> GTK3 **3.24.31** und Poppler **26.09.0** (`pdfinfo`) installiert.
+> Smoke-Test: `.mcfx` → PDF mit **28 Seiten**, Exit 0; `mcfxextract` Exit 0.
+> Das Oracle bleibt ein externer GPL-Prozess und wird nicht Teil des Rust-Builds.
 >
 > **Allgemeine Regel bleibt:** Fehlt irgendein Werkzeug, gilt `nicht verfügbar`, kein Task ist
 > Done, und kein Agent darf ein grünes Ergebnis simulieren. `scripts/l0.ps1` setzt das PATH
@@ -233,12 +235,14 @@ Reine Invarianten, vollständig headless prüfbar:
 
 **Unabhängige Orakel (das ist die agent-ausführbare Entsprechung von „CEWE öffnet es"):**
 
-```bash
+```powershell
 # cewe2pdf liest .mcfx headless und rendert ein PDF. Nur externes Werkzeug, KEINE Dependency.
-python /pfad/zu/cewe2pdf/cewe2pdf.py buch.mcfx
+& C:\tools\cewe2pdf\.venv\Scripts\python.exe C:\tools\cewe2pdf\cewe2pdf.py buch.mcfx
 pdfinfo buch.pdf          # oder: qpdf --show-npages buch.pdf
-# zweiter, unabhängiger Reader aus demselben Repo:
-python /pfad/zu/cewe2pdf/utilities/mcfxextract ... buch.mcfx
+# zweiter, unabhängiger Reader aus demselben Repo (als Modul starten):
+Push-Location C:\tools\cewe2pdf
+& C:\tools\cewe2pdf\.venv\Scripts\python.exe -m utilities.mcfxextract.mcfxextract buch.mcfx -o .\unpacked
+Pop-Location
 ```
 
 Exit-Code 0 + plausible Seitenzahl = ein **fremder Parser akzeptiert unser Format**. `cewe2pdf` ist

@@ -34,3 +34,36 @@ fn add_rename_reorder_remove() {
     assert_eq!(state.book.sections.len(), 1);
     assert_ne!(state.book.sections[0].id, SectionId::from_literal("x"));
 }
+
+#[test]
+fn page_buttons_change_one_page_and_keep_the_limits() {
+    let mut state = AppState::default();
+    let mut events = VecDeque::new();
+    use_case::handle(&Event::SectionAdd("A".to_owned()), &mut state, &mut events);
+    let id = state.book.sections[0].id.clone();
+    assert_eq!(state.book.sections[0].pages, 1);
+
+    use_case::handle(
+        &Event::SectionPagesChanged(id.clone(), 2),
+        &mut state,
+        &mut events,
+    );
+    assert_eq!(state.book.sections[0].pages, 2);
+    assert!(events
+        .iter()
+        .any(|event| matches!(event, Event::RequestLayout)));
+
+    use_case::handle(
+        &Event::SectionPagesChanged(id.clone(), 0),
+        &mut state,
+        &mut events,
+    );
+    assert_eq!(state.book.sections[0].pages, 1);
+
+    use_case::handle(
+        &Event::SectionPagesChanged(id, u16::MAX),
+        &mut state,
+        &mut events,
+    );
+    assert_eq!(state.book.sections[0].pages, super::MAX_SECTION_PAGES);
+}

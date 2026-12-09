@@ -279,17 +279,19 @@ Ohne Streifen bleibt der `data.mcf`-Snapshot unverändert.
 
 ### Externe Orakel (das „CEWE öffnet es" für Agenten)
 
-```bash
+```powershell
 # 1) Unabhängiger Reader → PDF (headless, Exit-Code ist das Signal)
-python /pfad/zu/cewe2pdf/cewe2pdf.py buch.mcfx
+& C:\tools\cewe2pdf\.venv\Scripts\python.exe C:\tools\cewe2pdf\cewe2pdf.py buch.mcfx
 # → Exit 0, buch.pdf existiert, Größe > 0
 
 # 2) Seitenzahl plausibel?
-pdfinfo buch.pdf | grep Pages          # oder: qpdf --show-npages buch.pdf
+pdfinfo buch.pdf | Select-String '^Pages:'   # oder: qpdf --show-npages buch.pdf
 # → erwartete Anzahl Spreads/Einzelblätter (Toleranz laut Fixture)
 
-# 3) Zweiter unabhängiger Reader aus demselben Projekt
-python /pfad/zu/cewe2pdf/utilities/mcfxextract/mcfxextract.py buch.mcfx ./unpacked
+# 3) Zweiter unabhängiger Reader aus demselben Projekt (Modulaufruf)
+Push-Location C:\tools\cewe2pdf
+& C:\tools\cewe2pdf\.venv\Scripts\python.exe -m utilities.mcfxextract.mcfxextract buch.mcfx -o .\unpacked
+Pop-Location
 # → data.mcf + alle Bilder vorhanden, Bilder bytegleich mit unseren Quellen
 
 # 4) SQLite direkt

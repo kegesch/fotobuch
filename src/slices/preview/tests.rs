@@ -4,7 +4,8 @@ use crate::{
         model::{Book, PhotoId, Section, SectionId},
     },
     slices::preview::ui::{
-        handle, page_count, page_section_indices, spread_count, spread_indices, UiState,
+        handle, page_count, page_section_indices, spread_count, spread_has_section, spread_indices,
+        UiState,
     },
 };
 
@@ -86,6 +87,47 @@ fn spread_pairing_is_global_across_sections() {
         "Doppelseite überschreitet die Sektionsgrenze"
     );
     assert_eq!(spread_count(page_sections.len()), 3);
+}
+
+#[test]
+fn boundary_spreads_are_shown_in_both_section_blocks() {
+    let page_sections = vec![0, 0, 1, 1, 1];
+    let spreads = spread_indices(page_sections.len());
+
+    assert!(spread_has_section(
+        spreads[0].0,
+        spreads[0].1,
+        &page_sections,
+        0
+    ));
+    assert!(!spread_has_section(
+        spreads[0].0,
+        spreads[0].1,
+        &page_sections,
+        1
+    ));
+
+    // Der grenzüberschreitende Spread enthält Seiten aus A und B.
+    assert!(spread_has_section(
+        spreads[1].0,
+        spreads[1].1,
+        &page_sections,
+        0
+    ));
+    assert!(spread_has_section(
+        spreads[1].0,
+        spreads[1].1,
+        &page_sections,
+        1
+    ));
+
+    assert!(spread_has_section(
+        spreads[2].0,
+        spreads[2].1,
+        &page_sections,
+        1
+    ));
+    assert!(!spread_has_section(None, None, &page_sections, 0));
 }
 
 #[test]

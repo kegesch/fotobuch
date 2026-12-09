@@ -2,7 +2,7 @@
 
 > Ergänzt [`PLAN.md`](../PLAN.md) Kapitel 0 und [`VALIDATION.md`](VALIDATION.md) L0.
 
-## 0. Verifizierter Stand dieser Maschine (2026-12-03)
+## 0. Verifizierter Stand dieser Maschine (2026-12-09)
 
 > **Toolchain-Drift gegenüber 2026-11-30:** Der Default wurde auf die
 > **MSVC**-Toolchain umgestellt; MinGW/`gcc.exe` und das gnu-Target werden
@@ -16,8 +16,10 @@
 | GNU-Toolchain / MinGW-WinLibs | `stable-x86_64-pc-windows-gnu` / `gcc.exe` | ⚠️ nicht (mehr) Default, nicht mehr installiert |
 | `cargo-deny` | **0.21.0** (gepinnt, siehe §3) in `~/.cargo/bin/` | ✅ installiert |
 | `just` | — | ❌ nicht installiert (optional, Komfort) |
-| Python | nur Microsoft-Store-Stub | ❌ **fehlt** ⇒ L2-Oracle bis M3b `nicht verfügbar` |
-| `cewe2pdf` / `pdfinfo` | — | ❌ fehlt (erst ab M3b nötig) |
+| Python | **3.12.1** in `C:\tools\cewe2pdf\.venv` (global zusätzlich 3.13.3 per Scoop) | ✅ installiert |
+| `cewe2pdf` | **1.1 / build 288** (`60001a8`) in `C:\tools\cewe2pdf` | ✅ installiert, Upstream-Fixture gesmoket |
+| GTK3 / Cairo | **3.24.31**, `C:\Program Files\GTK3-Runtime Win64\bin` | ✅ installiert, User-PATH ergänzt |
+| Poppler / `pdfinfo` | **26.09.0** per Winget | ✅ installiert, 28-Seiten-PDF gelesen |
 | dm-Template | — | ❌ menschlich anzulegen (ab M3a) |
 
 **Warum MSVC:** Auf dieser Maschine ist inzwischen die MSVC-Toolchain Default;
@@ -118,25 +120,59 @@ just --version
 
 Ohne `just` einfach `scripts/l0.ps1` oder die vier Cargo-Kommandos direkt ausführen.
 
-## 5. Python + `cewe2pdf` (nur für das L2-Oracle, ab M3b)
+## 5. Python + `cewe2pdf` (L2-Oracle)
 
-> ⚠️ `C:\Users\mail\AppData\Local\Microsoft\WindowsApps\python.exe` ist nur der
-> **Microsoft-Store-Stub** und kein lauffähiges Python. Alias deaktivieren und Python 3.12
-> installieren — oder bewusst auf das Oracle verzichten und `nicht verfügbar` protokollieren.
+**Verifizierter Stand 2026-12-09:** Python 3.12.1-Venv, `cewe2pdf` 1.1/build 288,
+GTK3 3.24.31 und Poppler 26.09.0 sind installiert. Der globale Python-3.13-Scoop-Build
+bleibt unverändert; das Oracle nutzt ausschließlich die isolierte 3.12-Venv.
+
+Reproduktion auf einem frischen Windows-System:
 
 ```powershell
-winget install --id Python.Python.3.12 -e
-python --version           # muss eine echte Version liefern, keine Store-Meldung
+winget install --id Python.Python.3.12 -e --accept-package-agreements --accept-source-agreements
+py -3.12 --version
 
+New-Item -ItemType Directory -Force C:\tools | Out-Null
 git clone https://github.com/bash0/cewe2pdf.git C:\tools\cewe2pdf
-python -m pip install -r C:\tools\cewe2pdf\requirements-pinned.txt
-# Windows: GTK3-Runtime fuer CairoSVG (siehe cewe2pdf README)
+py -3.12 -m venv C:\tools\cewe2pdf\.venv
+& C:\tools\cewe2pdf\.venv\Scripts\python.exe -m pip install --upgrade pip
+& C:\tools\cewe2pdf\.venv\Scripts\python.exe -m pip install -r C:\tools\cewe2pdf\requirements-pinned.txt
+
+winget install --id tschoonj.GTKForWindows -e --silent --accept-package-agreements --accept-source-agreements
+winget install --id oschwartz10612.Poppler -e --silent --accept-package-agreements --accept-source-agreements
+
+$gtkBin = 'C:\Program Files\GTK3-Runtime Win64\bin'
+$userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+if ($userPath -notlike "*$gtkBin*") {
+    [Environment]::SetEnvironmentVariable('Path', "$userPath;$gtkBin", 'User')
+}
 ```
+
+Der GTK3-Installer legt Cairo unter `C:\Program Files\GTK3-Runtime Win64\bin` ab.
+Dieses Verzeichnis ist im **User-PATH** eingetragen; ein neues Terminal übernimmt es automatisch.
+In einer bereits geöffneten Shell kann der Pfad explizit gesetzt werden:
+
+```powershell
+$env:PATH = "C:\Program Files\GTK3-Runtime Win64\bin;$env:PATH"
+& C:\tools\cewe2pdf\.venv\Scripts\python.exe C:\tools\cewe2pdf\cewe2pdf.py --version
+```
+
+Aufruf für ein Buch und den zweiten unabhängigen Reader:
+
+```powershell
+& C:\tools\cewe2pdf\.venv\Scripts\python.exe C:\tools\cewe2pdf\cewe2pdf.py buch.mcfx
+pdfinfo buch.pdf
+
+Push-Location C:\tools\cewe2pdf
+& C:\tools\cewe2pdf\.venv\Scripts\python.exe -m utilities.mcfxextract.mcfxextract buch.mcfx -o .\unpacked
+Pop-Location
+```
+
+`mcfxextract` muss als Modul aus der Repository-Wurzel gestartet werden; der direkte
+Aufruf der `.py`-Datei findet den Upstream-Importpfad `infrastructure` nicht.
 
 `cewe2pdf` ist **GPL-3.0** und wird **ausschließlich als externer Prozess** aufgerufen — niemals
 als Crate-Dependency, niemals Code kopieren (`deny.toml` sperrt GPL/AGPL ab).
-
-Optional für die Seitenzahlprüfung: `poppler` (`pdfinfo`) oder `qpdf --show-npages`.
 
 ## 6. dm-Template (ab M3a, menschlich)
 

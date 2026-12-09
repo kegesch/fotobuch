@@ -10,8 +10,9 @@ Ob die Datei sich dort öffnen und bestellen lässt, ist **nicht agent-prüfbar*
 > **Status:** M−1 bis M4 implementiert. L0 (fmt/clippy/test/deny), L1-Goldens und
 > L2-Export-Roundtrip sind grün. **L3 ist offen:** `validation/probe_result.toml`
 > muss von einem Menschen in dm Fotowelt 8.1.3 gefüllt werden; das L2-Orakel
-> (`cewe2pdf`) ist hier nicht verfügbar. Daher gilt nur: *Headless validiert
-> (L0–L2), GUI-Öffnen in dm ausstehend.* Details: [`PLAN.md`](PLAN.md) Kapitel 7.
+> (`cewe2pdf` + `pdfinfo`) ist installiert und mit einem Upstream-Fixture gesmoket.
+> Daher gilt: *Headless validiert (L0–L2), GUI-Öffnen in dm ausstehend.*
+> Details: [`PLAN.md`](PLAN.md) Kapitel 7.
 
 ## Einstieg für Menschen
 

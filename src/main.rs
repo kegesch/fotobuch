@@ -3,9 +3,9 @@
 //! Layout der Oberfläche (Nutzervorgabe):
 //! * **links** (`SidePanel`): die Bilder-Ablage (`photos`) und darüber die
 //!   aufklappbare Immich-Quelle (`immich`) als zweite Bildquelle.
-//! * **Mitte** (`CentralPanel`): kompakte Sektions-Editierleiste (Kopf,
-//!   Drag&Drop-Ziel, „+ Sektion") und darunter die einheitliche, globale
-//!   Doppelseiten-Vorschau (`board`); Klick auf ein Bild öffnet die Bildoptionen.
+//! * **Mitte** (`CentralPanel`): ein Block pro Sektion mit Namen, Drop-Ziel,
+//!   zugehörigen Doppelseiten und Seiten-Buttons am Blockende; Klick auf ein
+//!   Bild öffnet die Bildoptionen.
 //! * **oben**: Projekt-Aktionen, Status, Tore zu Einstellungen/Export (als
 //!   Fenster, damit links nichts anderes steht).
 //!
@@ -360,12 +360,11 @@ impl eframe::App for App {
     }
 }
 
-/// Hauptfläche: kompakte Sektions-Editierleiste + einheitliche, globale
-/// Doppelseiten-Vorschau (M4). Jeder Sektions-Kopf ist eine `dnd_drop_zone`
-/// für die `PathBuf`-Payload der linken Bilder-Ablage; ein Drop meldet
-/// `PhotosAdd`. Ein Klick auf ein Bild (auch auf einen Streifen über der Falz)
-/// wird als Auswahl nach oben gereicht (`selected`). Die Widgets kommen aus
-/// den Slices — hier wird nur verdrahtet (VSA, AGENTS.md §3).
+/// Hauptfläche: ein Block pro Sektion mit Kopf, zugehörigen Doppelseiten und
+/// Seiten-Buttons am Ende. Die SPEC-08-Paarung bleibt global; ein grenz-
+/// überschreitender Spread wird in beiden beteiligten Sektionsblöcken gezeigt.
+/// Jeder Sektionskopf und jeder Spread ist eine `dnd_drop_zone` für `PathBuf`.
+/// Bildklicks und Crop-Züge werden an die Composition Root gereicht.
 fn board(
     ui: &mut egui::Ui,
     state: &AppState,
@@ -374,102 +373,136 @@ fn board(
     selected: &mut Option<(SectionId, PhotoId)>,
 ) {
     let page_sections = preview::ui::page_section_indices(&state.book);
-    ui.horizontal(|ui| {
+    let spreads = preview::ui::spread_indices(page_sections.len());
+
+    ui.vertical(|ui| {
         ui.heading("Fotobuch");
-        preview::ui::zoom_slider(ui, preview_ui);
-        ui.label(format!(
-            "{} Seiten · {} Doppelseiten",
-            state.book.total_pages(),
-            preview::ui::spread_count(page_sections.len())
-        ));
-    });
-    ui.label(
-        "Bilder links per Drag & Drop auf eine Sektion ziehen; Bildklick öffnet die Optionen; Ziehen im Bild verschiebt den Ausschnitt",
-    );
-    ui.separator();
+        ui.horizontal(|ui| {
+            ui.label(format!(
+                "{} Seiten · {} Doppelseiten",
+                state.book.total_pages(),
+                preview::ui::spread_count(page_sections.len())
+            ));
+            ui.label("Seitenbreite passt sich automatisch dem Fenster an");
+        });
+        ui.label(
+            "Bilder links per Drag & Drop auf eine Sektion oder Doppelseite ziehen; Bildklick öffnet die Optionen; Ziehen im Bild verschiebt den Ausschnitt",
+        );
+        ui.separator();
 
-    egui::ScrollArea::vertical().show(ui, |ui| {
-        ui.vertical(|ui| {
-            ui.spacing_mut().item_spacing.y = 12.0;
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing.y = 12.0;
 
-            // Kompakte Editier-Leiste: ein Drop-Ziel + Kopf pro Sektion.
-            ui.label(egui::RichText::new("Sektionen").strong());
-            if state.book.sections.is_empty() {
-                sections::ui::add_button(ui, state, events);
-                ui.label("Noch keine Sektion vorhanden.");
-            } else {
-                for index in 0..state.book.sections.len() {
-                    let section_id = state.book.sections[index].id.clone();
+                if state.book.sections.is_empty() {
+                    sections::ui::add_button(ui, state, events);
+                    ui.label("Noch keine Sektion vorhanden.");
+                    return;
+                }
+
+                let section_of = |page: Option<usize>| -> Option<SectionId> {
+                    page.and_then(|index| page_sections.get(index).copied())
+                        .and_then(|section_index| state.book.sections.get(section_index))
+                        .map(|section| section.id.clone())
+                };
+
+                for (section_index, section) in state.book.sections.iter().enumerate() {
+                    let section_id = section.id.clone();
                     let frame = egui::Frame::group(ui.style());
-                    let (_, dropped) = ui.dnd_drop_zone::<PathBuf, _>(frame, |ui| {
-                        sections::ui::section_header(ui, state, events, index);
+                    frame.show(ui, |ui| {
+                        let (_, dropped) =
+                            ui.dnd_drop_zone::<PathBuf, _>(egui::Frame::NONE, |ui| {
+                                sections::ui::section_header(ui, state, events, section_index);
+                                ui.label(
+                                    egui::RichText::new(
+                                        "Bilder hier ablegen oder unten auf eine Doppelseite ziehen",
+                                    )
+                                    .weak()
+                                    .small(),
+                                );
+                            });
+                        if let Some(path) = dropped {
+                            events.push_back(Event::PhotosAdd(
+                                section_id.clone(),
+                                vec![(*path).clone()],
+                            ));
+                        }
+
+                        ui.separator();
                         ui.label(
-                            egui::RichText::new(
-                                "Bilder hier ablegen oder unten auf eine Doppelseite ziehen",
-                            )
-                            .weak()
-                            .small(),
+                            egui::RichText::new("Doppelseiten mit Seiten dieser Sektion")
+                                .strong()
+                                .small(),
                         );
+                        ui.label("Seite 1 beginnt rechts · die Falz liegt in der Seitenmitte");
+
+                        for (spread_index, &(left, right)) in spreads.iter().enumerate() {
+                            if !preview::ui::spread_has_section(
+                                left,
+                                right,
+                                &page_sections,
+                                section_index,
+                            ) {
+                                continue;
+                            }
+                            ui.push_id(
+                                ("section-spread", section.id.as_str(), spread_index),
+                                |ui| {
+                                    let left_section = section_of(left);
+                                    let right_section = section_of(right);
+                                    let mut dropped_on_right = false;
+                                    let (inner, dropped) = ui.dnd_drop_zone::<PathBuf, _>(
+                                        egui::Frame::NONE,
+                                        |ui| {
+                                            dropped_on_right = ui.input(|input| {
+                                                input.pointer.hover_pos().is_some_and(|position| {
+                                                    position.x > ui.max_rect().center().x
+                                                })
+                                            });
+                                            preview::ui::draw_spread(
+                                                ui,
+                                                state,
+                                                preview_ui,
+                                                spread_index,
+                                                left,
+                                                right,
+                                                &page_sections,
+                                            )
+                                        },
+                                    );
+                                    if let Some(click) = inner.inner.clicked {
+                                        *selected = Some(click);
+                                    }
+                                    if let Some((section_id, photo_id, center)) =
+                                        inner.inner.crop_center
+                                    {
+                                        events.push_back(Event::CropCenterSet(
+                                            section_id, photo_id, center,
+                                        ));
+                                    }
+                                    if let Some(path) = dropped {
+                                        let target = if dropped_on_right {
+                                            right_section.or(left_section)
+                                        } else {
+                                            left_section.or(right_section)
+                                        };
+                                        if let Some(section_id) = target {
+                                            events.push_back(Event::PhotosAdd(
+                                                section_id,
+                                                vec![(*path).clone()],
+                                            ));
+                                        }
+                                    }
+                                },
+                            );
+                        }
+
+                        sections::ui::page_buttons(ui, section, events);
                     });
-                    if let Some(path) = dropped {
-                        events.push_back(Event::PhotosAdd(section_id, vec![(*path).clone()]));
-                    }
                 }
+
                 sections::ui::add_button(ui, state, events);
-            }
-
-            ui.separator();
-            ui.label(egui::RichText::new("Doppelseiten-Vorschau").strong());
-            ui.label("Seite 1 beginnt rechts · die Falz liegt in der Seitenmitte");
-
-            // Einheitliche, globale Spread-Galerie — auch über Sektionsgrenzen.
-            // Jeder Spread ist zusätzlich ein Drop-Ziel (früher war die ganze
-            // Sektionskarte das Ziel): landet das Bild auf der linken/rechten
-            // Hälfte, geht es in die Sektion genau dieser Seite.
-            let spreads = preview::ui::spread_indices(page_sections.len());
-            let section_of = |page: Option<usize>| -> Option<SectionId> {
-                page.and_then(|index| page_sections.get(index).copied())
-                    .and_then(|section_index| state.book.sections.get(section_index))
-                    .map(|section| section.id.clone())
-            };
-            for (spread_index, &(left, right)) in spreads.iter().enumerate() {
-                let left_section = section_of(left);
-                let right_section = section_of(right);
-                let mut dropped_on_right = false;
-                let (inner, dropped) = ui.dnd_drop_zone::<PathBuf, _>(egui::Frame::NONE, |ui| {
-                    dropped_on_right = ui.input(|input| {
-                        input
-                            .pointer
-                            .hover_pos()
-                            .is_some_and(|position| position.x > ui.max_rect().center().x)
-                    });
-                    preview::ui::draw_spread(
-                        ui,
-                        state,
-                        preview_ui,
-                        spread_index,
-                        left,
-                        right,
-                        &page_sections,
-                    )
-                });
-                if let Some(click) = inner.inner.clicked {
-                    *selected = Some(click);
-                }
-                if let Some((section_id, photo_id, center)) = inner.inner.crop_center {
-                    events.push_back(Event::CropCenterSet(section_id, photo_id, center));
-                }
-                if let Some(path) = dropped {
-                    let target = if dropped_on_right {
-                        right_section.clone().or_else(|| left_section.clone())
-                    } else {
-                        left_section.clone().or_else(|| right_section.clone())
-                    };
-                    if let Some(section_id) = target {
-                        events.push_back(Event::PhotosAdd(section_id, vec![(*path).clone()]));
-                    }
-                }
-            }
+            });
         });
     });
 }

@@ -27,10 +27,10 @@ use crate::kernel::{
 pub use crate::kernel::layout::spread_indices;
 
 /// UI-Zustand des `preview`-Slices (eigener Texture-Cache, kein Slice-Import).
+#[derive(Default)]
 pub struct UiState {
     textures: HashMap<PhotoId, egui::TextureHandle>,
     pending: Vec<(PhotoId, ThumbData)>,
-    zoom: f32,
     crop_drag: Option<CropDrag>,
 }
 
@@ -101,20 +101,8 @@ impl std::fmt::Debug for UiState {
         f.debug_struct("UiState")
             .field("pending", &self.pending.len())
             .field("textures", &self.textures.len())
-            .field("zoom", &self.zoom)
             .field("crop_drag", &self.crop_drag)
             .finish_non_exhaustive()
-    }
-}
-
-impl Default for UiState {
-    fn default() -> Self {
-        Self {
-            textures: HashMap::new(),
-            pending: Vec::new(),
-            zoom: 1.0,
-            crop_drag: None,
-        }
     }
 }
 
@@ -186,11 +174,6 @@ pub fn handle(event: &Event, ui: &mut UiState) -> bool {
         return true;
     }
     false
-}
-
-/// Zoom-Regler für die Buchvorschau (in der Kopfzeile der Hauptfläche).
-pub fn zoom_slider(ui: &mut Ui, ui_state: &mut UiState) {
-    ui.add(egui::Slider::new(&mut ui_state.zoom, 0.4..=2.0).text("Zoom"));
 }
 
 /// Native Bildausrichtung nach EXIF-Korrektur. Die Buchvorschau zeigt sie
@@ -281,6 +264,35 @@ pub fn spread_count(page_count: usize) -> usize {
     spread_indices(page_count).len()
 }
 
+/// Ob ein Spread eine Seite der gegebenen Sektion enthält.
+///
+/// Die globale SPEC-08-Paarung bleibt unverändert. Ein sektionsübergreifender
+/// Spread wird in beiden beteiligten Sektionsblöcken gezeigt, damit jede
+/// Sektion ihre eigenen Seiten darstellt und kein Sektionsblock leer bleibt.
+#[must_use]
+pub fn spread_has_section(
+    left: Option<usize>,
+    right: Option<usize>,
+    page_sections: &[usize],
+    section_index: usize,
+) -> bool {
+    [left, right].into_iter().flatten().any(|page_index| {
+        page_sections
+            .get(page_index)
+            .is_some_and(|owner| *owner == section_index)
+    })
+}
+
+/// Bildschirmgröße eines Spreads: die volle verfügbare Breite, die Höhe folgt
+/// dem nativen Seitenverhältnis. Dadurch ersetzt die Vorschau den früheren
+/// festen Zoom durch eine automatische Breitenanpassung.
+#[must_use]
+fn spread_size(available_width: f32, page_aspect: f64) -> Vec2 {
+    let spread_w = available_width.max(1.0);
+    let page_h = spread_w / (2.0 * as_f32(page_aspect.max(0.2)));
+    Vec2::new(spread_w, page_h)
+}
+
 /// Referenz auf den Plan — für die Composition Root (kein Slice-Import nötig).
 #[must_use]
 pub fn page_count(plan: &LayoutPlan) -> usize {
@@ -315,10 +327,10 @@ pub fn draw_spread(
     let crop_release = ui_state.advance_crop_drag(ui.ctx());
 
     let settings = &state.book.settings;
-    let base = 190.0_f32 * ui_state.zoom;
     let aspect = (settings.page_width_mm / settings.page_height_mm).max(0.2);
-    let page_size = Vec2::new(base * as_f32(aspect), base);
-    let spread_w = 2.0 * page_size.x;
+    let size = spread_size(ui.available_width(), aspect);
+    let spread_w = size.x;
+    let page_size = Vec2::new(spread_w / 2.0, size.y);
     let label_h = 18.0;
     let caption_h = 30.0;
     let cell_size = Vec2::new(spread_w, page_size.y + label_h + caption_h);
@@ -905,5 +917,16 @@ mod tests {
     fn very_small_frames_do_not_get_an_oversized_badge() {
         let frame = EguiRect::from_min_size(Pos2::ZERO, Vec2::new(10.0, 10.0));
         assert!(orientation_badge_rect(frame).is_none());
+    }
+
+    #[test]
+    fn spread_fills_the_available_width_and_keeps_its_aspect() {
+        let square = spread_size(1000.0, 1.0);
+        assert!((square.x - 1000.0).abs() < f32::EPSILON);
+        assert!((square.y - 500.0).abs() < f32::EPSILON);
+
+        let portrait_page = spread_size(1000.0, 210.0 / 297.0);
+        assert!((portrait_page.x - 1000.0).abs() < f32::EPSILON);
+        assert!((portrait_page.y - 707.142_8).abs() < 0.001);
     }
 }

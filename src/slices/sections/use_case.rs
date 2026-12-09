@@ -5,6 +5,7 @@ use std::{
     sync::atomic::{AtomicU64, Ordering},
 };
 
+use super::MAX_SECTION_PAGES;
 use crate::kernel::{
     events::Event,
     model::{Section, SectionId},
@@ -57,7 +58,7 @@ pub fn handle(event: &Event, state: &mut AppState, events: &mut VecDeque<Event>)
         }
         Event::SectionPagesChanged(id, pages) => {
             if let Some(section) = state.book.section_mut(id) {
-                let pages = (*pages).max(1);
+                let pages = (*pages).clamp(1, MAX_SECTION_PAGES);
                 if section.pages != pages {
                     section.pages = pages;
                     state.touch();

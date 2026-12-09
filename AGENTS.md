@@ -183,7 +183,11 @@ funktionieren in einem normalen neuen Terminal ebenfalls.
 **Stand 2026-12-03:** Rust 1.93.0 (`stable-x86_64-pc-windows-msvc`, Default),
 `cargo-deny` 0.21.0 (gepinnt: 0.22.x verlangt rustc ≥ 1.95) installiert
 → `L0 GRUEN` (verifiziert 2026-12-03: `fmt=0 clippy=0 test=0 deny=0`, Exit 0).
-**Python / `cewe2pdf` fehlen** ⇒ L2-Oracle bis M3b `nicht verfügbar`.
+**L2-Oracle installiert (2026-12-09):** Python 3.12.1-Venv unter
+`C:\tools\cewe2pdf\.venv`, `cewe2pdf` 1.1/build 288, GTK3 3.24.31 und Poppler
+(`pdfinfo`) 26.09.0. Smoke-Test mit Upstream-`.mcfx`: PDF mit 28 Seiten,
+`cewe2pdf`/`mcfxextract`/`pdfinfo` jeweils Exit 0. Das beweist **nicht** die
+dm-Kompatibilität eines Projektexports; L3 bleibt offen.
 (Drift gegenüber 2026-11-30: gnu-Target + MinGW-WinLibs sind nicht mehr Default;
 Details in [`docs/SETUP.md`](docs/SETUP.md) §0.)
 

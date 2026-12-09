@@ -1,11 +1,12 @@
-//! UI des `sections`-Slices: kompakter Sektions-Kopf (Einstellungen) und
-//! der „+ Sektion"-Button zwischen den Sektionen der Hauptfläche.
+//! UI des `sections`-Slices: kompakter Sektions-Kopf, Seiten-Buttons am
+//! Sektionsende und der „+ Sektion"-Button.
 
 use std::collections::VecDeque;
 
 use eframe::egui::{self, Color32, Id, Pos2, Rect, Response, Stroke, Ui, Vec2};
 
-use crate::kernel::{events::Event, state::AppState};
+use super::MAX_SECTION_PAGES;
+use crate::kernel::{events::Event, model::Section, state::AppState};
 
 /// Kopf einer Sektion: Name, Seitenanzahl, Reihenfolge, Entfernen.
 /// Die Werte werden nicht direkt mutiert, sondern als Events gemeldet
@@ -18,7 +19,7 @@ pub fn section_header(ui: &mut Ui, state: &AppState, events: &mut VecDeque<Event
     let section_count = state.book.sections.len();
 
     ui.horizontal(|ui| {
-        ui.strong(format!("{}", index + 1));
+        ui.strong(format!("Sektion {}", index + 1));
         let mut name = section.name.clone();
         if ui
             .add(
@@ -30,14 +31,7 @@ pub fn section_header(ui: &mut Ui, state: &AppState, events: &mut VecDeque<Event
         {
             events.push_back(Event::SectionRename(id.clone(), name));
         }
-        ui.label("Seiten:");
-        let mut pages = section.pages;
-        if ui
-            .add(egui::DragValue::new(&mut pages).range(1..=250))
-            .changed()
-        {
-            events.push_back(Event::SectionPagesChanged(id.clone(), pages));
-        }
+        ui.label(page_count_label(section.pages));
         ui.label(format!("{} Fotos", section.photos.len()));
 
         if icon_button(
@@ -158,8 +152,49 @@ fn icon_segments(rect: Rect, icon: SectionIcon) -> Vec<[Pos2; 2]> {
     }
 }
 
-/// „+ Sektion anlegen"-Button: steht nach jeder Sektion (damit zwischen
-/// Sektionen) und ist bei leerer Hauptfläche der einzige Button.
+/// Deutsche Seitenanzahl für Kopf und Seiten-Buttons.
+#[must_use]
+pub fn page_count_label(pages: u16) -> String {
+    if pages == 1 {
+        "1 Seite".to_owned()
+    } else {
+        format!("{pages} Seiten")
+    }
+}
+
+/// Seiten werden bewusst nicht mehr per Drag-Wert geändert, sondern über
+/// Buttons am Ende der Sektion. Jeder Klick ändert genau ein Einzelblatt.
+pub fn page_buttons(ui: &mut Ui, section: &Section, events: &mut VecDeque<Event>) {
+    ui.horizontal(|ui| {
+        if ui
+            .add_enabled(section.pages > 1, egui::Button::new("- Seite"))
+            .on_hover_text("Eine Seite am Ende der Sektion entfernen")
+            .clicked()
+        {
+            events.push_back(Event::SectionPagesChanged(
+                section.id.clone(),
+                section.pages - 1,
+            ));
+        }
+        if ui
+            .add_enabled(
+                section.pages < MAX_SECTION_PAGES,
+                egui::Button::new("+ Seite"),
+            )
+            .on_hover_text("Eine Seite am Ende der Sektion hinzufügen")
+            .clicked()
+        {
+            events.push_back(Event::SectionPagesChanged(
+                section.id.clone(),
+                section.pages + 1,
+            ));
+        }
+        ui.label(page_count_label(section.pages));
+    });
+}
+
+/// „+ Sektion anlegen"-Button: steht nach der letzten Sektion und ist bei
+/// leerer Hauptfläche der einzige Button.
 pub fn add_button(ui: &mut Ui, state: &AppState, events: &mut VecDeque<Event>) {
     if ui.button("+ Sektion anlegen").clicked() {
         let name = format!("Sektion {}", state.book.sections.len() + 1);
@@ -179,5 +214,11 @@ mod tests {
                 assert!(rect.contains(start) && rect.contains(end));
             }
         }
+    }
+
+    #[test]
+    fn page_count_uses_singular_and_plural() {
+        assert_eq!(page_count_label(1), "1 Seite");
+        assert_eq!(page_count_label(2), "2 Seiten");
     }
 }

@@ -231,6 +231,23 @@ einzelnen „Wahrheitszahl".
     grün. Gewicht hier wieder wirksam zu machen bräuchte Solver-Slack
     (etwas mehr Weiß) — eigener Task.
 
+### L1.20 — Verschiebbarer Crop-Mittelpunkt (Beschluss 2026-12-09)
+
+20. **Nur der Ausschnitt bewegt sich:** Ziehen ändert `Photo.crop_center`, nie
+    `PlacedPhoto.rect_mm`/`SpanPlacement.rect_mm`, Gewicht, Pagination oder das
+    Originalbild. `positioned_crop_uv` erhält die Cutout-Größe exakt und klemmt
+    `left`/`top` so, dass der Ausschnitt vollständig im Quellbild bleibt. Der
+    Crop-Verlust und damit die harte AR-Grenze bleiben unverändert.
+21. **Persistenz und Contract:** Der Punkt ist Teil des Fotos in `*.foto.json`
+    (Version 1, `#[serde(default)]` für alte Dateien) und überlebt Undo/Redo
+    sowie Layout-Neuberechnungen. Preview und Export benutzen denselben
+    normalisierten Mittelpunkt; der Export schreibt ihn nach SPEC-19 in die
+    `<cutout>`-Offsets. Ein Export-Test prüft Offset, unveränderte
+    Ausschnittsgröße und bytegleiche BLOB-Daten.
+22. **Ein Undo-Schritt pro Zug:** Die Preview hält den Ziehzustand transient
+    und sendet erst beim Loslassen ein Event. Klick ohne Ziehen wählt weiterhin
+    das Foto aus; „Bildausschnitt zurücksetzen“ setzt `(0.5, 0.5)`.
+
 ## L2 — `.mcfx`-Export
 
 ### `cargo test --test export_roundtrip`

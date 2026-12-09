@@ -7,7 +7,7 @@ use std::fs;
 use crate::{
     kernel::{
         layout::LayoutPlan,
-        model::{Book, Photo, PhotoId, Section, SectionId, Settings, Weight},
+        model::{Book, CropCenter, Photo, PhotoId, Section, SectionId, Settings, Weight},
     },
     slices::{
         export_cewe::{fixture, page_mapper, template, use_case, verify},
@@ -38,6 +38,7 @@ fn book_with_pages(dir: &Path, pages: u16) -> Book {
                 exif_rot: 0,
                 weight: Weight::Medium,
                 span: false,
+                crop_center: CropCenter::default(),
             }
         })
         .collect();
@@ -103,6 +104,40 @@ fn cutout_is_a_non_destructive_viewport() {
             "scale bildet den Ausschnitt verzerrungsfrei auf die Rahmenbreite ab"
         );
     }
+    fs::remove_dir_all(&dir).ok();
+}
+
+/// SPEC-19: Der gewählte Mittelpunkt verschiebt nur den Cutout-Offset; die
+/// BLOB-Zeile und die Ausschnittsgröße bleiben unverändert.
+#[test]
+fn moved_crop_center_is_exported_without_touching_image_bytes() {
+    let dir = temp_dir("moved-crop");
+    let template_path = dir.join("template.mcfx");
+    fixture::create_template(&template_path, 6).expect("Template erzeugt");
+    let template = template::Template::load(&template_path).expect("Template lesbar");
+    let mut book = book_with_pages(&dir, 1);
+    let photo = &mut book.sections[0].photos[0];
+    photo.px = (64, 32);
+    photo.crop_center = CropCenter::new(0.9, 0.5);
+    let plan = solver::solve(&book);
+    let mapped = page_mapper::map(&book, &plan, &template).expect("Mapping funktioniert");
+    let area = &mapped.pages[0].areas[0];
+
+    assert_eq!(
+        area.cutout_left, 21,
+        "0.9 Mittelpunkt wird an den rechten Bildrand geklemmt"
+    );
+    assert_eq!(area.cutout_top, 0);
+    assert_eq!(area.cutout_width, 43, "Ausschnittsgröße bleibt unverändert");
+    assert_eq!(area.cutout_height, 32);
+    let source = fs::read(&book.sections[0].photos[0].path).expect("Quellbild lesbar");
+    let blob = mapped
+        .images
+        .iter()
+        .find(|(name, _)| name == &area.name)
+        .map(|(_, bytes)| bytes)
+        .expect("BLOB vorhanden");
+    assert_eq!(blob, &source, "vollständige Originaldaten bleiben erhalten");
     fs::remove_dir_all(&dir).ok();
 }
 

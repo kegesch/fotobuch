@@ -9,7 +9,7 @@ use std::{
 };
 
 use fotobuch::{
-    kernel::model::{Book, Photo, PhotoId, Section, SectionId, Settings, Weight},
+    kernel::model::{Book, CropCenter, Photo, PhotoId, Section, SectionId, Settings, Weight},
     slices::{
         export_cewe::{fixture, use_case, verify},
         layout::solver,
@@ -39,6 +39,7 @@ fn fixture_book(dir: &Path) -> Book {
                     _ => Weight::Tiny,
                 },
                 span: false,
+                crop_center: CropCenter::default(),
             }
         })
         .collect();

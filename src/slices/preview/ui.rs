@@ -4,8 +4,9 @@
 //! `export_cewe` lesen dieselben `rect_mm` bzw. `LayoutPlan.spans`. Die
 //! Paarung (`spread_indices`, SPEC-08) liegt im Kernel und ist **global** —
 //! ein Spread überschreitet also Sektionsgrenzen; Seite 1 steht allein
-//! rechts. Wie im Export wird der sichtbare Ausschnitt über `cover_crop_uv`
-//! abgeleitet — **kein Strecken**, Bilddaten bleiben vollständig.
+//! rechts. Wie im Export wird der sichtbare Ausschnitt über
+//! `positioned_crop_uv` abgeleitet — **kein Strecken**, Bilddaten bleiben
+//! vollständig. Ziehen verschiebt nur den Bildmittelpunkt (SPEC-19).
 //!
 //! Bewusst kein Buch-Rendering: keine Schriften im Layout, kein Beschnitt,
 //! kein CMYK (PLAN.md Kapitel 4).
@@ -16,8 +17,8 @@ use eframe::egui::{self, Color32, Pos2, Rect as EguiRect, Stroke, Ui, Vec2};
 
 use crate::kernel::{
     events::{Event, ThumbData},
-    layout::{cover_crop_uv, LayoutPlan, PageLayout, Rect, SpanPlacement},
-    model::{Book, Photo, PhotoId, SectionId, Settings},
+    layout::{positioned_crop_uv, LayoutPlan, PageLayout, Rect, SpanPlacement},
+    model::{Book, CropCenter, Photo, PhotoId, SectionId, Settings},
     state::AppState,
 };
 
@@ -30,6 +31,69 @@ pub struct UiState {
     textures: HashMap<PhotoId, egui::TextureHandle>,
     pending: Vec<(PhotoId, ThumbData)>,
     zoom: f32,
+    crop_drag: Option<CropDrag>,
+}
+
+/// Transienter Zustand eines laufenden Crop-Zugs. Erst beim Loslassen wird
+/// ein Event gesendet (ein Undo-Schritt pro Zug, kein Event pro Frame).
+#[derive(Debug)]
+struct CropDrag {
+    section_id: SectionId,
+    photo_id: PhotoId,
+    origin: Pos2,
+    image_size: Vec2,
+    centered_uv: Rect,
+    start: CropCenter,
+    current: CropCenter,
+}
+
+impl CropDrag {
+    fn new(
+        section_id: SectionId,
+        photo_id: PhotoId,
+        origin: Pos2,
+        frame: EguiRect,
+        centered_uv: Rect,
+        start: CropCenter,
+    ) -> Option<Self> {
+        if centered_uv.w >= 1.0 - f64::EPSILON && centered_uv.h >= 1.0 - f64::EPSILON {
+            return None;
+        }
+        Some(Self {
+            section_id,
+            photo_id,
+            origin,
+            image_size: Vec2::new(
+                frame.width() / as_f32(centered_uv.w),
+                frame.height() / as_f32(centered_uv.h),
+            ),
+            centered_uv,
+            start,
+            current: start,
+        })
+    }
+
+    fn center_at(&self, pointer: Pos2) -> CropCenter {
+        // Das Bild folgt der Mausbewegung; der Bildmittelpunkt
+        // bewegt sich im Quellbild deshalb in die entgegengesetzte Richtung.
+        let dx = -f64::from(pointer.x - self.origin.x) / f64::from(self.image_size.x);
+        let dy = -f64::from(pointer.y - self.origin.y) / f64::from(self.image_size.y);
+        let center = self.start.shifted(dx, dy);
+        // Den **tatsächlich sichtbaren** Mittelpunkt speichern: sonst gäbe es
+        // nach einem Zug bis an den Rand beim nächsten Zug eine tote Zone.
+        CropCenter::new(
+            center
+                .x
+                .clamp(self.centered_uv.w / 2.0, 1.0 - self.centered_uv.w / 2.0),
+            center
+                .y
+                .clamp(self.centered_uv.h / 2.0, 1.0 - self.centered_uv.h / 2.0),
+        )
+    }
+
+    fn targets(&self, section_id: &SectionId, photo_id: &PhotoId) -> bool {
+        &self.section_id == section_id && &self.photo_id == photo_id
+    }
 }
 
 impl std::fmt::Debug for UiState {
@@ -38,6 +102,7 @@ impl std::fmt::Debug for UiState {
             .field("pending", &self.pending.len())
             .field("textures", &self.textures.len())
             .field("zoom", &self.zoom)
+            .field("crop_drag", &self.crop_drag)
             .finish_non_exhaustive()
     }
 }
@@ -48,6 +113,7 @@ impl Default for UiState {
             textures: HashMap::new(),
             pending: Vec::new(),
             zoom: 1.0,
+            crop_drag: None,
         }
     }
 }
@@ -77,6 +143,39 @@ impl UiState {
             );
             self.textures.insert(id, texture);
         }
+    }
+
+    /// Aktualisiert den Live-Ausschnitt und gibt beim Loslassen genau ein
+    /// Crop-Event zurück — auch wenn der Zeiger den Rahmen verlassen hat.
+    fn advance_crop_drag(
+        &mut self,
+        ctx: &egui::Context,
+    ) -> Option<(SectionId, PhotoId, CropCenter)> {
+        let mut drag = self.crop_drag.take()?;
+        let (pointer, released) =
+            ctx.input(|input| (input.pointer.hover_pos(), input.pointer.any_released()));
+        if let Some(pointer) = pointer {
+            drag.current = drag.center_at(pointer);
+        }
+        if released {
+            Some((drag.section_id, drag.photo_id, drag.current.normalized()))
+        } else {
+            self.crop_drag = Some(drag);
+            None
+        }
+    }
+
+    fn shown_center(&self, fallback: CropCenter, photo_id: &PhotoId) -> CropCenter {
+        self.crop_drag
+            .as_ref()
+            .filter(|drag| &drag.photo_id == photo_id)
+            .map_or(fallback, |drag| drag.current)
+    }
+
+    fn is_dragging(&self, section_id: &SectionId, photo_id: &PhotoId) -> bool {
+        self.crop_drag
+            .as_ref()
+            .is_some_and(|drag| drag.targets(section_id, photo_id))
     }
 }
 
@@ -137,13 +236,29 @@ impl ImageOrientation {
     }
 }
 
-/// Foto-ID → native Ausrichtung. Einmal pro Spread aufgebaut, damit die
+/// Vorschau-Metadaten eines Fotos. Einmal pro Spread aufgebaut, damit die
 /// Vorschau nicht für jeden Rahmen erneut durch alle Sektionen laufen muss.
-fn photo_orientations(book: &Book) -> HashMap<PhotoId, ImageOrientation> {
+#[derive(Clone, Copy)]
+struct PhotoPreview {
+    orientation: ImageOrientation,
+    source_aspect: f64,
+    crop_center: CropCenter,
+}
+
+fn photo_previews(book: &Book) -> HashMap<PhotoId, PhotoPreview> {
     book.sections
         .iter()
         .flat_map(|section| &section.photos)
-        .map(|photo| (photo.id.clone(), ImageOrientation::from_photo(photo)))
+        .map(|photo| {
+            (
+                photo.id.clone(),
+                PhotoPreview {
+                    orientation: ImageOrientation::from_photo(photo),
+                    source_aspect: photo.aspect_ratio(),
+                    crop_center: photo.crop_center,
+                },
+            )
+        })
         .collect()
 }
 
@@ -172,6 +287,14 @@ pub fn page_count(plan: &LayoutPlan) -> usize {
     plan.pages.len()
 }
 
+/// Interaktionen einer Doppelseite: Auswahl per Klick bzw. ein fertiger
+/// Crop-Zug. Die Composition Root wandelt letzteren in ein Kernel-Event um.
+#[derive(Debug, Default)]
+pub struct SpreadInteraction {
+    pub clicked: Option<(SectionId, PhotoId)>,
+    pub crop_center: Option<(SectionId, PhotoId, CropCenter)>,
+}
+
 /// Zeichnet **eine** Doppelseite (zwei Blätter + Falz + optionaler Streifen).
 ///
 /// `left`/`right` sind globale 0-basierte Seitenindizes aus `spread_indices`;
@@ -187,8 +310,9 @@ pub fn draw_spread(
     left: Option<usize>,
     right: Option<usize>,
     page_sections: &[usize],
-) -> Option<(SectionId, PhotoId)> {
+) -> SpreadInteraction {
     ui_state.ingest(ui.ctx());
+    let crop_release = ui_state.advance_crop_drag(ui.ctx());
 
     let settings = &state.book.settings;
     let base = 190.0_f32 * ui_state.zoom;
@@ -244,8 +368,11 @@ pub fn draw_spread(
             .find(|span| span.spread_index == spread_index)
     });
 
-    let orientations = photo_orientations(&state.book);
-    let mut clicked = None;
+    let previews = photo_previews(&state.book);
+    let mut interaction = SpreadInteraction {
+        crop_center: crop_release,
+        ..SpreadInteraction::default()
+    };
 
     // Linkes Blatt (bei Seite 1 = leere Innenseite des Umschlags).
     if let Some(index) = left {
@@ -256,18 +383,24 @@ pub fn draw_spread(
             settings,
             page,
             slot,
-            &ui_state.textures,
-            &orientations,
+            ui_state,
+            &previews,
             band.is_some(),
             "leere Seite",
         );
         page_caption(ui, slot, index, page_sections, state);
         if let Some(page) = page {
-            if let Some(hit) =
-                collect_clicks(ui, settings, page, slot, spread_index, 0, &orientations)
-            {
-                clicked = Some(hit);
-            }
+            let hit = collect_interactions(
+                ui,
+                ui_state,
+                settings,
+                page,
+                slot,
+                spread_index,
+                0,
+                &previews,
+            );
+            merge_interaction(&mut interaction, hit);
         }
     } else {
         draw_blank(ui, left_slot, "Innenseite\ndes Umschlags");
@@ -283,18 +416,24 @@ pub fn draw_spread(
             settings,
             page,
             slot,
-            &ui_state.textures,
-            &orientations,
+            ui_state,
+            &previews,
             band.is_some(),
             "leere Seite",
         );
         page_caption(ui, slot, index, page_sections, state);
         if let Some(page) = page {
-            if let Some(hit) =
-                collect_clicks(ui, settings, page, slot, spread_index, 1, &orientations)
-            {
-                clicked = Some(hit);
-            }
+            let hit = collect_interactions(
+                ui,
+                ui_state,
+                settings,
+                page,
+                slot,
+                spread_index,
+                1,
+                &previews,
+            );
+            merge_interaction(&mut interaction, hit);
         }
     } else {
         draw_blank(ui, right_slot, "leere\nRückseite");
@@ -335,29 +474,30 @@ pub fn draw_spread(
             pages_top + Vec2::new(as_f32(span.rect_mm.x * sx), as_f32(span.rect_mm.y * sy)),
             Vec2::new(as_f32(span.rect_mm.w * sx), as_f32(span.rect_mm.h * sy)),
         );
-        draw_band(ui, span, rect, &ui_state.textures, &orientations);
-        let mut response = ui.interact(
+        draw_band(ui, span, rect, ui_state, &previews);
+        let hit = collect_interaction(
+            ui,
+            ui_state,
             rect,
             egui::Id::new(("span", spread_index)),
-            egui::Sense::click(),
+            &span.section_id,
+            &span.photo_id,
+            span.rect_mm,
+            previews.get(&span.photo_id),
         );
-        if let Some(orientation) = orientations.get(&span.photo_id) {
-            response = response.on_hover_text(orientation.label());
-        }
-        if response.hovered() {
-            ui.painter().rect_stroke(
-                rect,
-                0.0,
-                Stroke::new(2.0, Color32::from_rgb(80, 180, 255)),
-                egui::StrokeKind::Middle,
-            );
-        }
-        if response.clicked() {
-            clicked = Some((span.section_id.clone(), span.photo_id.clone()));
-        }
+        merge_interaction(&mut interaction, hit);
     }
 
-    clicked
+    interaction
+}
+
+fn merge_interaction(target: &mut SpreadInteraction, hit: SpreadInteraction) {
+    if target.clicked.is_none() {
+        target.clicked = hit.clicked;
+    }
+    if target.crop_center.is_none() {
+        target.crop_center = hit.crop_center;
+    }
 }
 
 /// Seitenzahl + Sektionsname unter einem Blatt. Bei sektionsübergreifenden
@@ -377,40 +517,104 @@ fn page_caption(ui: &Ui, slot: EguiRect, index: usize, page_sections: &[usize], 
     );
 }
 
-/// Sammelt Klicks auf die Areas eines Blatts (mit Hover-Rahmen).
-fn collect_clicks(
+/// Sammelt Klicks und Crop-Züge auf den Areas eines Blatts.
+#[allow(clippy::too_many_arguments)]
+fn collect_interactions(
     ui: &Ui,
+    ui_state: &mut UiState,
     settings: &Settings,
     page: &PageLayout,
     slot: EguiRect,
     spread_index: usize,
     half: usize,
-    orientations: &HashMap<PhotoId, ImageOrientation>,
-) -> Option<(SectionId, PhotoId)> {
-    let mut clicked = None;
+    previews: &HashMap<PhotoId, PhotoPreview>,
+) -> SpreadInteraction {
+    let mut result = SpreadInteraction::default();
     for (area_index, area) in page.areas.iter().enumerate() {
         let rect = area_rect(settings, area.rect_mm, slot);
-        let mut response = ui.interact(
+        let hit = collect_interaction(
+            ui,
+            ui_state,
             rect,
             egui::Id::new(("area", spread_index, half, area_index)),
-            egui::Sense::click(),
+            &page.section_id,
+            &area.photo_id,
+            area.rect_mm,
+            previews.get(&area.photo_id),
         );
-        if let Some(orientation) = orientations.get(&area.photo_id) {
-            response = response.on_hover_text(orientation.label());
-        }
-        if response.hovered() {
-            ui.painter().rect_stroke(
-                rect,
-                0.0,
-                Stroke::new(2.0, Color32::from_rgb(80, 180, 255)),
-                egui::StrokeKind::Middle,
-            );
-        }
-        if response.clicked() {
-            clicked = Some((page.section_id.clone(), area.photo_id.clone()));
-        }
+        merge_interaction(&mut result, hit);
     }
-    clicked
+    result
+}
+
+/// Ein Foto reagiert auf Klick (Auswahl) und Ziehen (Crop-Mittelpunkt).
+#[allow(clippy::too_many_arguments)]
+fn collect_interaction(
+    ui: &Ui,
+    ui_state: &mut UiState,
+    rect: EguiRect,
+    id: egui::Id,
+    section_id: &SectionId,
+    photo_id: &PhotoId,
+    rect_mm: Rect,
+    preview: Option<&PhotoPreview>,
+) -> SpreadInteraction {
+    let mut result = SpreadInteraction::default();
+    let centered_uv = preview.map_or_else(Rect::default, |photo| {
+        crate::kernel::layout::cover_crop_uv(rect_mm, photo.source_aspect)
+    });
+    let movable = centered_uv.w < 1.0 - f64::EPSILON || centered_uv.h < 1.0 - f64::EPSILON;
+    let mut response = ui.interact(rect, id, egui::Sense::click_and_drag());
+    if let Some(photo) = preview {
+        let hint = if movable {
+            format!(
+                "{} · Ziehen, um den Bildausschnitt zu verschieben",
+                photo.orientation.label()
+            )
+        } else {
+            photo.orientation.label().to_owned()
+        };
+        response = response.on_hover_text(hint);
+    }
+    if movable {
+        response = response.on_hover_cursor(egui::CursorIcon::Grab);
+    }
+
+    if response.drag_started() && movable && ui_state.crop_drag.is_none() {
+        let origin = ui.input(|input| input.pointer.hover_pos().unwrap_or_else(|| rect.center()));
+        ui_state.crop_drag = CropDrag::new(
+            section_id.clone(),
+            photo_id.clone(),
+            origin,
+            rect,
+            centered_uv,
+            preview.map_or_else(CropCenter::default, |photo| photo.crop_center),
+        );
+    }
+
+    let dragging = ui_state.is_dragging(section_id, photo_id);
+    if response.hovered() || dragging {
+        ui.painter().rect_stroke(
+            rect,
+            0.0,
+            Stroke::new(
+                if dragging { 3.0 } else { 2.0 },
+                if dragging {
+                    Color32::from_rgb(255, 180, 40)
+                } else {
+                    Color32::from_rgb(80, 180, 255)
+                },
+            ),
+            egui::StrokeKind::Middle,
+        );
+    }
+    if dragging {
+        response = response.on_hover_cursor(egui::CursorIcon::Grabbing);
+    }
+    if response.clicked() && ui_state.crop_drag.is_none() {
+        result.clicked = Some((section_id.clone(), photo_id.clone()));
+    }
+    result
 }
 
 /// Zeichnet ein weißes Blatt mit den (nicht gestreckten) Bildrahmen.
@@ -422,8 +626,8 @@ fn draw_page(
     settings: &Settings,
     page: Option<&PageLayout>,
     slot: EguiRect,
-    textures: &HashMap<PhotoId, egui::TextureHandle>,
-    orientations: &HashMap<PhotoId, ImageOrientation>,
+    ui_state: &UiState,
+    previews: &HashMap<PhotoId, PhotoPreview>,
     suppress_empty: bool,
     blank_label: &str,
 ) {
@@ -451,10 +655,14 @@ fn draw_page(
 
     for area in &page.areas {
         let rect = area_rect(settings, area.rect_mm, slot);
-        if let Some(texture) = textures.get(&area.photo_id) {
-            // Kein Strecken: derselbe zentrierte `<cutout>`-Viewport wie im
-            // Export (SPEC-11), abgeleitet aus Rahmen + Textur-Seitenverhältnis.
-            let uv = cover_crop_uv(area.rect_mm, texture_aspect(texture));
+        let Some(preview) = previews.get(&area.photo_id) else {
+            continue;
+        };
+        let center = ui_state.shown_center(preview.crop_center, &area.photo_id);
+        if let Some(texture) = ui_state.textures.get(&area.photo_id) {
+            // Kein Strecken: derselbe nicht-destruktive `<cutout>`-Viewport
+            // wie im Export (SPEC-11/19), nur mit verschobenem Mittelpunkt.
+            let uv = positioned_crop_uv(area.rect_mm, preview.source_aspect, center);
             let uv_rect = EguiRect::from_min_max(
                 Pos2::new(as_f32(uv.x), as_f32(uv.y)),
                 Pos2::new(as_f32(uv.right()), as_f32(uv.bottom())),
@@ -463,9 +671,7 @@ fn draw_page(
         } else {
             painter.rect_filled(rect, 0.0, Color32::from_gray(205));
         }
-        if let Some(orientation) = orientations.get(&area.photo_id) {
-            draw_orientation_badge(painter, rect, *orientation);
-        }
+        draw_orientation_badge(painter, rect, preview.orientation);
     }
 }
 
@@ -477,12 +683,16 @@ fn draw_band(
     ui: &Ui,
     span: &SpanPlacement,
     rect: EguiRect,
-    textures: &HashMap<PhotoId, egui::TextureHandle>,
-    orientations: &HashMap<PhotoId, ImageOrientation>,
+    ui_state: &UiState,
+    previews: &HashMap<PhotoId, PhotoPreview>,
 ) {
     let painter = ui.painter();
-    if let Some(texture) = textures.get(&span.photo_id) {
-        let uv = cover_crop_uv(span.rect_mm, texture_aspect(texture));
+    let Some(preview) = previews.get(&span.photo_id) else {
+        return;
+    };
+    let center = ui_state.shown_center(preview.crop_center, &span.photo_id);
+    if let Some(texture) = ui_state.textures.get(&span.photo_id) {
+        let uv = positioned_crop_uv(span.rect_mm, preview.source_aspect, center);
         let uv_rect = EguiRect::from_min_max(
             Pos2::new(as_f32(uv.x), as_f32(uv.y)),
             Pos2::new(as_f32(uv.right()), as_f32(uv.bottom())),
@@ -491,9 +701,7 @@ fn draw_band(
     } else {
         painter.rect_filled(rect, 0.0, Color32::from_gray(205));
     }
-    if let Some(orientation) = orientations.get(&span.photo_id) {
-        draw_orientation_badge(painter, rect, *orientation);
-    }
+    draw_orientation_badge(painter, rect, preview.orientation);
 }
 
 /// Kleines, kontrastreiches Ausrichtungs-Symbol oben links im Bildrahmen.
@@ -570,15 +778,6 @@ const fn as_f32(value: f64) -> f32 {
     value as f32
 }
 
-/// Seitenverhältnis der (bereits dekodierten) Textur. Kontrollierte
-/// `usize → f64`-Umrechnung; die Textur ist mindestens 1 px groß.
-#[allow(clippy::cast_precision_loss)]
-fn texture_aspect(texture: &egui::TextureHandle) -> f64 {
-    let [width, height] = texture.size();
-    let (width, height) = (width.max(1), height.max(1));
-    (width as f64) / (height as f64)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -591,7 +790,67 @@ mod tests {
             exif_rot,
             weight: crate::kernel::model::Weight::Medium,
             span: false,
+            crop_center: CropCenter::default(),
         }
+    }
+
+    #[test]
+    fn dragging_moves_the_image_with_the_pointer_not_the_frame() {
+        let frame = EguiRect::from_min_size(Pos2::new(20.0, 30.0), Vec2::new(100.0, 50.0));
+        let uv = crate::kernel::layout::cover_crop_uv(Rect::new(0.0, 0.0, 100.0, 50.0), 1.0);
+        let mut drag = CropDrag::new(
+            SectionId::from_literal("s"),
+            PhotoId::from_literal("p"),
+            Pos2::new(50.0, 50.0),
+            frame,
+            uv,
+            CropCenter::default(),
+        )
+        .expect("bild hat vertikalen Crop-Spielraum");
+
+        // 25 px nach rechts/unten ⇒ Bildinhalt folgt. Hier ist nur die
+        // Höhe cropped: der Mittelpunkt wandert 0.25 nach oben, x bleibt mittig.
+        let center = drag.center_at(Pos2::new(75.0, 75.0));
+        assert!((center.x - 0.5).abs() < f64::from(f32::EPSILON));
+        assert!((center.y - 0.25).abs() < f64::from(f32::EPSILON));
+
+        drag.current = drag.center_at(Pos2::new(1000.0, -1000.0));
+        assert!((drag.current.x - 0.5).abs() < f64::from(f32::EPSILON));
+        assert!((drag.current.y - 0.75).abs() < f64::from(f32::EPSILON));
+        assert!(!drag.targets(
+            &SectionId::from_literal("other"),
+            &PhotoId::from_literal("p")
+        ));
+
+        let mut next = CropDrag::new(
+            SectionId::from_literal("s"),
+            PhotoId::from_literal("p"),
+            Pos2::new(50.0, 50.0),
+            frame,
+            uv,
+            drag.current,
+        )
+        .expect("Crop bleibt verschiebbar");
+        next.current = next.center_at(Pos2::new(50.0, 51.0));
+        assert!(
+            next.current.y < 0.75,
+            "vom Rand aus darf der nächste Zug nicht in einer toten Zone hängen"
+        );
+    }
+
+    #[test]
+    fn an_uncropped_image_cannot_start_a_crop_drag() {
+        let frame = EguiRect::from_min_size(Pos2::ZERO, Vec2::new(100.0, 50.0));
+        let uv = crate::kernel::layout::cover_crop_uv(Rect::new(0.0, 0.0, 100.0, 50.0), 2.0);
+        assert!(CropDrag::new(
+            SectionId::from_literal("s"),
+            PhotoId::from_literal("p"),
+            Pos2::ZERO,
+            frame,
+            uv,
+            CropCenter::default(),
+        )
+        .is_none());
     }
 
     #[test]

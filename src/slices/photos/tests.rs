@@ -3,7 +3,7 @@ use std::collections::VecDeque;
 use crate::{
     kernel::{
         events::Event,
-        model::{Section, SectionId},
+        model::{CropCenter, Section, SectionId},
         state::AppState,
     },
     slices::photos::use_case,
@@ -52,6 +52,7 @@ fn sync_used_adds_used_paths_only_once() {
             exif_rot: 0,
             weight: crate::kernel::model::Weight::Medium,
             span: false,
+            crop_center: CropCenter::default(),
         });
     let mut ui = UiState::default();
     use_case::sync_used(&mut ui, &state);
@@ -101,6 +102,7 @@ fn reorder_photos() {
             exif_rot: 0,
             weight: crate::kernel::model::Weight::Medium,
             span: false,
+            crop_center: CropCenter::default(),
         },
         crate::kernel::model::Photo {
             id: crate::kernel::model::PhotoId::from_literal("b"),
@@ -109,6 +111,7 @@ fn reorder_photos() {
             exif_rot: 0,
             weight: crate::kernel::model::Weight::Medium,
             span: false,
+            crop_center: CropCenter::default(),
         },
     ];
     let mut events = VecDeque::new();

@@ -5,7 +5,7 @@ use std::{path::PathBuf, sync::Arc};
 
 use crate::kernel::{
     layout::LayoutPlan,
-    model::{Book, PhotoId, SectionId, Settings, Weight},
+    model::{Book, CropCenter, PhotoId, SectionId, Settings, Weight},
 };
 
 /// Dekodiertes Vorschaubild (256 px, RGBA8) aus dem Hintergrundthread.
@@ -64,6 +64,12 @@ pub enum Event {
     WeightSet(SectionId, PhotoId, Weight),
     /// Gewicht aller Fotos einer Sektion setzen.
     WeightBulkSet(SectionId, Weight),
+
+    // crops
+    /// Bildmittelpunkt im nicht-destruktiven Crop-Viewport setzen (SPEC-19).
+    CropCenterSet(SectionId, PhotoId, CropCenter),
+    /// Bildausschnitt wieder auf die Bildmitte zurücksetzen.
+    CropCenterReset(SectionId, PhotoId),
 
     // spans
     /// Optionales „über die Seitenmitte spannen" eines Fotos setzen (M4).

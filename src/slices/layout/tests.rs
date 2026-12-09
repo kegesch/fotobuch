@@ -9,7 +9,7 @@ use crate::{
             cover_crop_uv, frame_aspect_bounds, spread_indices, LayoutPlan, PageLayout,
             PlacedPhoto, Rect,
         },
-        model::{Book, Photo, PhotoId, Section, SectionId, Settings, Weight},
+        model::{Book, CropCenter, Photo, PhotoId, Section, SectionId, Settings, Weight},
     },
     slices::layout::{solver, solver::MAX_PHOTOS_PER_PAGE},
 };
@@ -44,6 +44,7 @@ fn photo(id: &str, w: u32, h: u32, weight: Weight) -> Photo {
         exif_rot: 0,
         weight,
         span: false,
+        crop_center: CropCenter::default(),
     }
 }
 

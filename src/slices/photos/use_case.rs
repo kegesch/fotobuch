@@ -16,7 +16,7 @@ use std::{
 
 use crate::kernel::{
     events::{Event, ThumbData},
-    model::{Photo, PhotoId},
+    model::{CropCenter, Photo, PhotoId},
     state::AppState,
 };
 
@@ -56,6 +56,7 @@ pub fn handle(
                                 exif_rot,
                                 weight: crate::kernel::model::Weight::Medium,
                                 span: false,
+                                crop_center: CropCenter::default(),
                             });
                             added += 1;
                         }

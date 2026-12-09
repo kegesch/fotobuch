@@ -24,7 +24,8 @@ use fotobuch::{
         state::AppState,
     },
     slices::{
-        export_cewe, immich, layout, photos, preview, project, sections, settings, spans, weights,
+        crops, export_cewe, immich, layout, photos, preview, project, sections, settings, spans,
+        weights,
     },
 };
 
@@ -141,6 +142,7 @@ impl App {
             );
             weights::use_case::handle(&event, &mut self.state, &mut self.events);
             spans::use_case::handle(&event, &mut self.state, &mut self.events);
+            crops::use_case::handle(&event, &mut self.state, &mut self.events);
             settings::use_case::handle(&event, &mut self.state, &mut self.events);
             layout::use_case::handle(&event, &mut self.state, &mut self.events);
             preview::ui::handle(&event, &mut self.preview_ui);
@@ -340,6 +342,9 @@ impl eframe::App for App {
                     );
                     ui.separator();
                     spans::ui::span_toggle(ui, &self.state, &mut self.events, &self.selected);
+                    if let Some((section_id, photo_id)) = &self.selected {
+                        crops::ui::options(ui, &self.state, &mut self.events, section_id, photo_id);
+                    }
                 });
             if !open {
                 self.selected = None;
@@ -379,7 +384,7 @@ fn board(
         ));
     });
     ui.label(
-        "Bilder links per Drag & Drop auf eine Sektion ziehen; ein Bildklick öffnet die Optionen",
+        "Bilder links per Drag & Drop auf eine Sektion ziehen; Bildklick öffnet die Optionen; Ziehen im Bild verschiebt den Ausschnitt",
     );
     ui.separator();
 
@@ -448,8 +453,11 @@ fn board(
                         &page_sections,
                     )
                 });
-                if let Some(click) = inner.inner {
+                if let Some(click) = inner.inner.clicked {
                     *selected = Some(click);
+                }
+                if let Some((section_id, photo_id, center)) = inner.inner.crop_center {
+                    events.push_back(Event::CropCenterSet(section_id, photo_id, center));
                 }
                 if let Some(path) = dropped {
                     let target = if dropped_on_right {

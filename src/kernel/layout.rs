@@ -3,7 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::kernel::model::{PhotoId, SectionId};
+use crate::kernel::model::{CropCenter, PhotoId, SectionId};
 
 /// Achsenparalleles Rechteck in mm (Domain-Einheit).
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
@@ -124,6 +124,17 @@ pub fn frame_aspect_bounds(source_aspect: f64) -> (f64, f64) {
 /// Ausschnitt ab — kein zweites Layout-Modell (AGENTS.md §3.5).
 #[must_use]
 pub fn cover_crop_uv(rect: Rect, source_aspect: f64) -> Rect {
+    positioned_crop_uv(rect, source_aspect, CropCenter::default())
+}
+
+/// Wie `cover_crop_uv`, aber mit wählbarem Bildmittelpunkt (SPEC-19).
+///
+/// Die **Größe** des Ausschnitts bleibt exakt dieselbe; nur seine Lage ändert
+/// sich. Der Mittelpunkt wird an den Rand des möglichen Ausschnitts geklemmt,
+/// sodass nie Bildränder außerhalb des Rahmens sichtbar werden. Ein zentrierter
+/// Aufruf liefert denselben Ausschnitt wie das bisherige `cover_crop_uv`.
+#[must_use]
+pub fn positioned_crop_uv(rect: Rect, source_aspect: f64, center: CropCenter) -> Rect {
     let frame_aspect = rect.aspect();
     if !frame_aspect.is_finite()
         || !source_aspect.is_finite()
@@ -132,20 +143,24 @@ pub fn cover_crop_uv(rect: Rect, source_aspect: f64) -> Rect {
     {
         return Rect::new(0.0, 0.0, 1.0, 1.0);
     }
-    if frame_aspect >= source_aspect {
-        // Rahmen breiter als das Bild ⇒ oben/unten mittig beschneiden.
-        let h = (source_aspect / frame_aspect).min(1.0);
-        Rect::new(0.0, (1.0 - h) / 2.0, 1.0, h)
+    let (w, h) = if frame_aspect >= source_aspect {
+        // Rahmen breiter als das Bild ⇒ oben/unten beschneiden.
+        (1.0, (source_aspect / frame_aspect).min(1.0))
     } else {
-        // Rahmen schmaler ⇒ links/rechts mittig beschneiden.
-        let w = (frame_aspect / source_aspect).min(1.0);
-        Rect::new((1.0 - w) / 2.0, 0.0, w, 1.0)
-    }
+        // Rahmen schmaler ⇒ links/rechts beschneiden.
+        ((frame_aspect / source_aspect).min(1.0), 1.0)
+    };
+    let center = center.normalized();
+    let x = (center.x - w / 2.0).clamp(0.0, 1.0 - w);
+    let y = (center.y - h / 2.0).clamp(0.0, 1.0 - h);
+    Rect::new(x, y, w, h)
 }
 
-/// Ein platziertes Foto: Rahmen auf dem Blatt. `rect_mm` beschreibt den
-/// **Rahmen**; der sichtbare Bildausschnitt ergibt sich über
-/// `cover_crop_uv` (nicht-destruktiver `<cutout>`, SPEC-11).
+/// Ein platziertes Foto: Rahmen auf dem Blatt.
+///
+/// `rect_mm` beschreibt den **Rahmen**; der sichtbare Bildausschnitt ergibt
+/// sich über `positioned_crop_uv` mit `Photo.crop_center`
+/// (nicht-destruktiver `<cutout>`, SPEC-11/19).
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct PlacedPhoto {
     pub photo_id: PhotoId,
@@ -326,6 +341,38 @@ mod tests {
         assert!((uv.w - 0.5).abs() < 1e-9);
         assert!((uv.x - 0.25).abs() < 1e-9);
         assert!(((uv.w / uv.h) - 0.5).abs() < 1e-9);
+    }
+
+    #[test]
+    fn moved_crop_center_changes_only_the_viewport_position() {
+        let frame = Rect::new(0.0, 0.0, 100.0, 50.0);
+        let centered = cover_crop_uv(frame, 1.0);
+        let top_left = positioned_crop_uv(frame, 1.0, CropCenter::new(0.0, 0.0));
+        let bottom_right = positioned_crop_uv(frame, 1.0, CropCenter::new(1.0, 1.0));
+
+        assert!((centered.w - top_left.w).abs() < 1e-9);
+        assert!((centered.h - top_left.h).abs() < 1e-9);
+        assert!((top_left.x).abs() < 1e-9 && (top_left.y).abs() < 1e-9);
+        assert!(
+            (bottom_right.x).abs() < 1e-9,
+            "volle Breite ⇒ kein horizontaler Spielraum"
+        );
+        assert!((bottom_right.y - 0.5).abs() < 1e-9);
+        assert!(((bottom_right.w / bottom_right.h) - frame.aspect()).abs() < 1e-9);
+    }
+
+    #[test]
+    fn invalid_crop_center_falls_back_to_the_centered_viewport() {
+        let frame = Rect::new(0.0, 0.0, 50.0, 100.0);
+        let centered = cover_crop_uv(frame, 1.0);
+        for center in [
+            CropCenter::new(f64::NAN, f64::INFINITY),
+            CropCenter::new(f64::NEG_INFINITY, f64::NAN),
+        ] {
+            let uv = positioned_crop_uv(frame, 1.0, center);
+            assert!((uv.x - centered.x).abs() < 1e-9);
+            assert!((uv.y - centered.y).abs() < 1e-9);
+        }
     }
 
     #[test]

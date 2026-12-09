@@ -11,7 +11,7 @@ use std::{fs, path::Path};
 use fotobuch::{
     kernel::{
         layout::{frame_aspect_bounds, LayoutPlan, FRAME_ASPECT_CAP},
-        model::{Book, Photo, PhotoId, Section, SectionId, Settings, Weight},
+        model::{Book, CropCenter, Photo, PhotoId, Section, SectionId, Settings, Weight},
     },
     slices::layout::{metrics, solver},
 };
@@ -24,6 +24,7 @@ fn photo(id: &str, w: u32, h: u32, weight: Weight, rot: u16) -> Photo {
         exif_rot: rot,
         weight,
         span: false,
+        crop_center: CropCenter::default(),
     }
 }
 

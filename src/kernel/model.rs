@@ -126,8 +126,60 @@ impl Display for Weight {
     }
 }
 
-/// Ein Foto: Pfad, native Pixelmaße, EXIF-Rotation und Gewicht.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+/// Normalisierter Mittelpunkt des sichtbaren Bildausschnitts (`0..1`).
+///
+/// Die Werte beziehen sich auf das **EXIF-korrigierte Quellbild**, nicht auf
+/// den Rahmen: `x = 0` ist der linke, `y = 0` der obere Bildrand. Der Standard
+/// `(0.5, 0.5)` ist der bisherige zentrierte Crop. Das Verschieben ändert nur
+/// den nicht-destruktiven `<cutout>`-Viewport (SPEC-11/19), nie die Bilddaten.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+pub struct CropCenter {
+    pub x: f64,
+    pub y: f64,
+}
+
+impl Default for CropCenter {
+    fn default() -> Self {
+        Self::new(0.5, 0.5)
+    }
+}
+
+impl CropCenter {
+    /// Rohwert; für gespeicherte oder gezogene Werte `normalized` nutzen.
+    #[must_use]
+    pub const fn new(x: f64, y: f64) -> Self {
+        Self { x, y }
+    }
+
+    /// Klemmt auf das Quellbild und macht ungültige Werte wieder zentriert.
+    #[must_use]
+    pub const fn normalized(self) -> Self {
+        Self::new(clamp_unit(self.x), clamp_unit(self.y))
+    }
+
+    /// Verschiebt den Mittelpunkt relativ zum Quellbild.
+    #[must_use]
+    pub fn shifted(self, dx: f64, dy: f64) -> Self {
+        Self::new(self.x + dx, self.y + dy).normalized()
+    }
+
+    /// Ob der Ausschnitt wie bisher standardmäßig zentriert ist.
+    #[must_use]
+    pub fn is_centered(&self) -> bool {
+        (self.x - 0.5).abs() <= f64::EPSILON && (self.y - 0.5).abs() <= f64::EPSILON
+    }
+}
+
+const fn clamp_unit(value: f64) -> f64 {
+    if value.is_finite() {
+        value.clamp(0.0, 1.0)
+    } else {
+        0.5
+    }
+}
+
+/// Ein Foto: Pfad, native Pixelmaße, EXIF-Rotation, Gewicht und Crop-Mittelpunkt.
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct Photo {
     pub id: PhotoId,
     pub path: PathBuf,
@@ -141,6 +193,9 @@ pub struct Photo {
     /// Per `#[serde(default)]` bleiben alte `*.foto.json` ladbar.
     #[serde(default, skip_serializing_if = "is_false")]
     pub span: bool,
+    /// Bildmittelpunkt im Rahmen; alte Projekte ohne Feld bleiben zentriert.
+    #[serde(default, skip_serializing_if = "CropCenter::is_centered")]
+    pub crop_center: CropCenter,
 }
 
 /// Helfer für `serde(skip_serializing_if)` — `false` wird nicht geschrieben,
@@ -168,7 +223,7 @@ impl Photo {
 }
 
 /// Eine Sektion mit `pages` **Einzelblättern** und geordneten Fotos.
-#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct Section {
     pub id: SectionId,
     pub name: String,
@@ -275,6 +330,19 @@ mod tests {
     use super::*;
 
     #[test]
+    fn crop_center_is_normalized_and_can_be_shifted() {
+        let center = CropCenter::new(0.9, 0.1).shifted(-0.2, 0.4);
+        assert!((center.x - 0.7).abs() < f64::EPSILON);
+        assert!((center.y - 0.5).abs() < f64::EPSILON);
+        assert!(!center.is_centered());
+
+        let edge = center.shifted(-10.0, 10.0);
+        assert!((edge.x).abs() < f64::EPSILON);
+        assert!((edge.y - 1.0).abs() < f64::EPSILON);
+        assert!(CropCenter::default().is_centered());
+    }
+
+    #[test]
     fn weight_ratios_use_settings() {
         let mut settings = Settings::default();
         settings.ratios[0] = 7.0;
@@ -291,6 +359,7 @@ mod tests {
             exif_rot: 90,
             weight: Weight::Medium,
             span: false,
+            crop_center: CropCenter::default(),
         };
         assert!((photo.aspect_ratio() - 0.5).abs() < f64::EPSILON);
 

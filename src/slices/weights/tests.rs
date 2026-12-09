@@ -3,7 +3,7 @@ use std::collections::VecDeque;
 use crate::{
     kernel::{
         events::Event,
-        model::{Photo, PhotoId, Section, SectionId, Weight},
+        model::{CropCenter, Photo, PhotoId, Section, SectionId, Weight},
         state::AppState,
     },
     slices::weights::use_case,
@@ -22,6 +22,7 @@ fn state_with_photos() -> AppState {
             exif_rot: 0,
             weight: Weight::Medium,
             span: false,
+            crop_center: CropCenter::default(),
         }],
     });
     state

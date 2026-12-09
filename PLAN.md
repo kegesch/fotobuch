@@ -62,6 +62,15 @@ Gleichzeitig meldet die Statuszeile `n von m Bild-Assets` und weist
 `assetCount=286`) sind es 279 Bild-Assets + 8 Videos, davon 167 HEIC und
 112 JPEG ⇒ damals genau 112 Bilder in der Ablage.
 
+**Neu (2026-12-09): Crop-Mittelpunkt verschieben.** In der Doppelseiten-Vorschau
+lässt sich jedes bildgefüllte Foto mit gedrückter Maustaste innerhalb seines
+Rahmens ziehen. Der dadurch bestimmte Bildmittelpunkt wird pro Foto in der
+Projektdatei gespeichert, bleibt über Neuberechnungen hinweg erhalten und setzt
+im Export nur die `<cutout>`-Offsets (SPEC-19). Rahmen, Originalbilddatei und
+BLOB bleiben unverändert; „Bildausschnitt zurücksetzen“ stellt die Mitte wieder
+her. Die Projektdatei bleibt Version 1 — alte Dateien laden mit zentriertem
+Standardwert.
+
 **Korrektur 2026-12-08, zweiter Teil (Lazy Loading, ausdrückliche
 Nutzer-Freigabe):** Der Nutzer möchte in der Sidebar **immer Previews** und
 den Download erst **beim Drop in die Sektion**; für HEIC „download + jpg

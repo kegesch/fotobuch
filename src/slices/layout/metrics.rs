@@ -345,7 +345,7 @@ mod tests {
     use super::*;
     use crate::kernel::{
         layout::{PageLayout, PlacedPhoto},
-        model::{Section, SectionId, Weight},
+        model::{CropCenter, Section, SectionId, Weight},
     };
 
     fn square_book() -> Book {
@@ -361,6 +361,7 @@ mod tests {
                 exif_rot: 0,
                 weight: Weight::Medium,
                 span: false,
+                crop_center: CropCenter::default(),
             }],
         });
         book

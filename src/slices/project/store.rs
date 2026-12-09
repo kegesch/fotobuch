@@ -41,7 +41,7 @@ pub fn load(path: &Path) -> Result<Book, ProjectError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::kernel::model::{Photo, PhotoId, Section, SectionId, Weight};
+    use crate::kernel::model::{CropCenter, Photo, PhotoId, Section, SectionId, Weight};
 
     fn sample_book() -> Book {
         let mut book = Book::new();
@@ -57,6 +57,7 @@ mod tests {
                 exif_rot: 0,
                 weight: Weight::Large,
                 span: false,
+                crop_center: CropCenter::default(),
             }],
         });
         book
@@ -85,6 +86,38 @@ mod tests {
         let loaded = load(&path).expect("Laden funktioniert");
         assert!(loaded.sections[0].photos[0].span);
         assert_eq!(loaded, book);
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn roundtrip_preserves_a_moved_crop_center() {
+        let dir = std::env::temp_dir().join(format!("fotobuch-crop-{}", std::process::id()));
+        fs::create_dir_all(&dir).expect("Temp-Verzeichnis anlegbar");
+        let path = dir.join("crop.foto.json");
+        let mut book = sample_book();
+        book.sections[0].photos[0].crop_center = CropCenter::new(0.8, 0.2);
+        save(&book, &path).expect("Speichern funktioniert");
+        let loaded = load(&path).expect("Laden funktioniert");
+        assert_eq!(loaded, book);
+        let json = fs::read_to_string(&path).expect("JSON lesbar");
+        assert!(
+            json.contains("crop_center"),
+            "verschobener Punkt wird gespeichert"
+        );
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn old_photo_without_crop_center_loads_centered() {
+        let dir = std::env::temp_dir().join(format!("fotobuch-old-crop-{}", std::process::id()));
+        fs::create_dir_all(&dir).expect("Temp-Verzeichnis anlegbar");
+        let path = dir.join("alt.foto.json");
+        let book = sample_book();
+        let json = serde_json::to_string(&book).expect("JSON erzeugbar");
+        let without_crop = json.replace(",\"crop_center\":{\"x\":0.5,\"y\":0.5}", "");
+        fs::write(&path, without_crop).expect("Fixtures schreibbar");
+        let loaded = load(&path).expect("Alte Datei ladbar");
+        assert!(loaded.sections[0].photos[0].crop_center.is_centered());
         fs::remove_dir_all(&dir).ok();
     }
 

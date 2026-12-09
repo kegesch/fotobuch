@@ -5,7 +5,7 @@ use std::collections::VecDeque;
 use crate::{
     kernel::{
         events::Event,
-        model::{Book, Photo, PhotoId, Section, SectionId, Weight},
+        model::{Book, CropCenter, Photo, PhotoId, Section, SectionId, Weight},
         state::AppState,
     },
     slices::project::{store, use_case},
@@ -29,6 +29,7 @@ fn save_event_marks_project_clean_and_emits_feedback() {
             exif_rot: 0,
             weight: Weight::Medium,
             span: false,
+            crop_center: CropCenter::default(),
         }],
     });
     state.dirty = true;

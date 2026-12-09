@@ -6,7 +6,7 @@
 use std::{collections::HashMap, path::Path};
 
 use crate::kernel::{
-    layout::{cover_crop_uv, spread_indices, LayoutPlan},
+    layout::{positioned_crop_uv, spread_indices, LayoutPlan},
     model::{Book, Photo},
 };
 
@@ -109,7 +109,9 @@ pub fn map(book: &Book, plan: &LayoutPlan, template: &Template) -> Result<Mapped
             // `scale` = 0,1 mm pro Cutout-Pixel. Nicht-destruktiver, in dm
             // verschiebbarer Crop-Viewport: die BLOB-Zeile behält das volle
             // Bild, nur der Ausschnitt wird gesetzt (docs/MCFX_SPEC.md).
-            let uv = cover_crop_uv(area.rect_mm, photo.aspect_ratio());
+            // SPEC-19: Nur die Lage des nicht-destruktiven Viewports folgt
+            // dem gewählten Bildmittelpunkt; seine Größe bleibt AR-bestimmt.
+            let uv = positioned_crop_uv(area.rect_mm, photo.aspect_ratio(), photo.crop_center);
             let cutout_left = crop_pixels(uv.x, px_w);
             let cutout_top = crop_pixels(uv.y, px_h);
             let cutout_width = crop_pixels(uv.w, px_w)
@@ -182,7 +184,7 @@ pub fn map(book: &Book, plan: &LayoutPlan, template: &Template) -> Result<Mapped
                 span.photo_id
             ));
         }
-        let uv = cover_crop_uv(rect, photo.aspect_ratio());
+        let uv = positioned_crop_uv(rect, photo.aspect_ratio(), photo.crop_center);
         let cutout_left = crop_pixels(uv.x, px_w);
         let cutout_top = crop_pixels(uv.y, px_h);
         let cutout_width = crop_pixels(uv.w, px_w)

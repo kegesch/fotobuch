@@ -259,7 +259,7 @@ pub fn ui(ui: &mut Ui, ui_state: &mut UiState) {
                 .small(),
             );
             if ui_state.albums.is_empty() {
-                ui.label("„Alben laden“ → Album wählen → „Album öffnen“.");
+                ui.label("„Alben laden“, Album wählen, dann „Album öffnen“.");
             } else {
                 let albums = ui_state.albums.clone();
                 let mut selected = ui_state.selected.min(albums.len().saturating_sub(1));

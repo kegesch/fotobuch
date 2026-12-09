@@ -3,7 +3,7 @@
 
 use std::collections::VecDeque;
 
-use eframe::egui::{self, Ui};
+use eframe::egui::{self, Color32, Id, Pos2, Rect, Response, Stroke, Ui, Vec2};
 
 use crate::kernel::{events::Event, state::AppState};
 
@@ -40,22 +40,122 @@ pub fn section_header(ui: &mut Ui, state: &AppState, events: &mut VecDeque<Event
         }
         ui.label(format!("{} Fotos", section.photos.len()));
 
-        if ui.small_button("↑").clicked() && index > 0 {
+        if icon_button(
+            ui,
+            Id::new(("section-up", id.as_str())),
+            SectionIcon::Up,
+            index > 0,
+        )
+        .on_hover_text("Sektion nach oben")
+        .clicked()
+        {
             events.push_back(Event::SectionMove {
                 from: index,
                 to: index - 1,
             });
         }
-        if ui.small_button("↓").clicked() && index + 1 < section_count {
+        if icon_button(
+            ui,
+            Id::new(("section-down", id.as_str())),
+            SectionIcon::Down,
+            index + 1 < section_count,
+        )
+        .on_hover_text("Sektion nach unten")
+        .clicked()
+        {
             events.push_back(Event::SectionMove {
                 from: index,
                 to: index + 1,
             });
         }
-        if ui.small_button("✕").clicked() {
+        if icon_button(
+            ui,
+            Id::new(("section-remove", id.as_str())),
+            SectionIcon::Remove,
+            true,
+        )
+        .on_hover_text("Sektion entfernen")
+        .clicked()
+        {
             events.push_back(Event::SectionRemove(id.clone()));
         }
     });
+}
+
+#[derive(Clone, Copy)]
+enum SectionIcon {
+    Up,
+    Down,
+    Remove,
+}
+
+/// Kompakter Button mit Vektor-Icon. Bewusst ohne Schrift-Glyphe: eguis
+/// Standardfont stellt Pfeile und ✕ sonst als leere Kästchen dar.
+fn icon_button(ui: &mut Ui, id: Id, icon: SectionIcon, enabled: bool) -> Response {
+    let response = ui
+        .push_id(id, |ui| {
+            ui.add_enabled(
+                enabled,
+                egui::Button::new("").min_size(Vec2::new(28.0, 24.0)),
+            )
+        })
+        .inner;
+    let color = if !enabled {
+        Color32::from_gray(90)
+    } else if response.hovered() {
+        Color32::from_rgb(80, 180, 255)
+    } else {
+        Color32::from_gray(180)
+    };
+    let stroke = Stroke::new(1.5, color);
+    for segment in icon_segments(response.rect, icon) {
+        ui.painter().line_segment(segment, stroke);
+    }
+    response
+}
+
+fn icon_segments(rect: Rect, icon: SectionIcon) -> Vec<[Pos2; 2]> {
+    let center_x = rect.center().x;
+    match icon {
+        SectionIcon::Up => vec![
+            [
+                Pos2::new(center_x, rect.bottom() - 5.0),
+                Pos2::new(center_x, rect.top() + 5.0),
+            ],
+            [
+                Pos2::new(center_x - 4.0, rect.top() + 9.0),
+                Pos2::new(center_x, rect.top() + 5.0),
+            ],
+            [
+                Pos2::new(center_x, rect.top() + 5.0),
+                Pos2::new(center_x + 4.0, rect.top() + 9.0),
+            ],
+        ],
+        SectionIcon::Down => vec![
+            [
+                Pos2::new(center_x, rect.top() + 5.0),
+                Pos2::new(center_x, rect.bottom() - 5.0),
+            ],
+            [
+                Pos2::new(center_x - 4.0, rect.bottom() - 9.0),
+                Pos2::new(center_x, rect.bottom() - 5.0),
+            ],
+            [
+                Pos2::new(center_x, rect.bottom() - 5.0),
+                Pos2::new(center_x + 4.0, rect.bottom() - 9.0),
+            ],
+        ],
+        SectionIcon::Remove => vec![
+            [
+                Pos2::new(rect.left() + 8.0, rect.top() + 7.0),
+                Pos2::new(rect.right() - 8.0, rect.bottom() - 7.0),
+            ],
+            [
+                Pos2::new(rect.right() - 8.0, rect.top() + 7.0),
+                Pos2::new(rect.left() + 8.0, rect.bottom() - 7.0),
+            ],
+        ],
+    }
 }
 
 /// „+ Sektion anlegen"-Button: steht nach jeder Sektion (damit zwischen
@@ -64,5 +164,20 @@ pub fn add_button(ui: &mut Ui, state: &AppState, events: &mut VecDeque<Event>) {
     if ui.button("+ Sektion anlegen").clicked() {
         let name = format!("Sektion {}", state.book.sections.len() + 1);
         events.push_back(Event::SectionAdd(name));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vector_icons_stay_inside_their_buttons() {
+        let rect = Rect::from_min_size(Pos2::new(20.0, 30.0), Vec2::new(28.0, 24.0));
+        for icon in [SectionIcon::Up, SectionIcon::Down, SectionIcon::Remove] {
+            for [start, end] in icon_segments(rect, icon) {
+                assert!(rect.contains(start) && rect.contains(end));
+            }
+        }
     }
 }

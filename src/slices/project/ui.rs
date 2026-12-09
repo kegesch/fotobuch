@@ -91,13 +91,13 @@ pub fn ui(ui: &mut Ui, state: &AppState, events: &mut VecDeque<Event>, ui_state:
         }
         ui.separator();
         if ui
-            .add_enabled(ui_state.can_undo(), egui::Button::new("↶ Rückgängig"))
+            .add_enabled(ui_state.can_undo(), egui::Button::new("Rückgängig"))
             .clicked()
         {
             events.push_back(Event::Undo);
         }
         if ui
-            .add_enabled(ui_state.can_redo(), egui::Button::new("↷ Wiederholen"))
+            .add_enabled(ui_state.can_redo(), egui::Button::new("Wiederholen"))
             .clicked()
         {
             events.push_back(Event::Redo);
@@ -111,7 +111,7 @@ pub fn ui(ui: &mut Ui, state: &AppState, events: &mut VecDeque<Event>, ui_state:
             .map_or_else(|| "unbenannt".to_owned(), |path| path.display().to_string());
         ui.label(format!("Projekt: {name}"));
         if state.dirty {
-            ui.colored_label(egui::Color32::from_rgb(230, 170, 40), "• ungespeichert");
+            ui.colored_label(egui::Color32::from_rgb(230, 170, 40), "ungespeichert");
         }
     });
 }

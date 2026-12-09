@@ -156,7 +156,9 @@ impl Photo {
     #[must_use]
     pub fn aspect_ratio(&self) -> f64 {
         let (w, h) = self.px;
-        let rotated = matches!(self.exif_rot, 90 | 270);
+        // EXIF-Orientierungen 5–8 tauschen die Bildachsen (90°/270° bzw.
+        // transponiert). 90/270 bleiben als Altkompatibilität akzeptiert.
+        let rotated = matches!(self.exif_rot, 5..=8 | 90 | 270);
         let (w, h) = if rotated { (h, w) } else { (w, h) };
         if h == 0 {
             return 1.0;
@@ -282,7 +284,7 @@ mod tests {
 
     #[test]
     fn photo_aspect_respects_exif_rotation() {
-        let photo = Photo {
+        let mut photo = Photo {
             id: PhotoId::from_literal("p1"),
             path: PathBuf::from("a.jpg"),
             px: (400, 200),
@@ -291,6 +293,12 @@ mod tests {
             span: false,
         };
         assert!((photo.aspect_ratio() - 0.5).abs() < f64::EPSILON);
+
+        photo.exif_rot = 6;
+        assert!((photo.aspect_ratio() - 0.5).abs() < f64::EPSILON);
+        photo.px = (200, 400);
+        photo.exif_rot = 8;
+        assert!((photo.aspect_ratio() - 2.0).abs() < f64::EPSILON);
     }
 
     #[test]

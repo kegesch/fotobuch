@@ -111,7 +111,7 @@ pub fn ui(ui: &mut Ui, state: &AppState, events: &mut VecDeque<Event>, ui_state:
 
     if ui_state.library.is_empty() {
         ui.label("Noch kein Ordner geöffnet.");
-        ui.label("„Ordner öffnen…“ → Bilder per Drag & Drop auf eine Sektion ziehen.");
+        ui.label("„Ordner öffnen…“, dann Bilder per Drag & Drop auf eine Sektion ziehen.");
         return;
     }
 

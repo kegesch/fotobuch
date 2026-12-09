@@ -379,7 +379,7 @@ fn board(
         ));
     });
     ui.label(
-        "Bilder links per Drag & Drop auf eine Sektion ziehen · auf ein Bild klicken → Optionen",
+        "Bilder links per Drag & Drop auf eine Sektion ziehen; ein Bildklick öffnet die Optionen",
     );
     ui.separator();
 

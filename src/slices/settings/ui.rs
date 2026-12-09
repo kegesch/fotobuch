@@ -30,7 +30,7 @@ pub fn ui(ui: &mut Ui, state: &mut AppState, events: &mut VecDeque<Event>) {
     ui.horizontal(|ui| {
         ui.label("Seite mm");
         ui.add(egui::DragValue::new(&mut settings.page_width_mm).range(50.0..=600.0));
-        ui.label("×");
+        ui.label("x");
         ui.add(egui::DragValue::new(&mut settings.page_height_mm).range(50.0..=600.0));
     });
 

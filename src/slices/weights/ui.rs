@@ -41,7 +41,7 @@ pub fn photo_options(
         |n| n.to_string_lossy().into_owned(),
     );
     ui.label(egui::RichText::new(name).strong());
-    ui.label(format!("{} × {} px", photo.px.0, photo.px.1));
+    ui.label(format!("{} x {} px", photo.px.0, photo.px.1));
 
     ui.separator();
     ui.label("Größe / Gewicht");
@@ -63,7 +63,7 @@ pub fn photo_options(
     let count = section.photos.len();
     ui.horizontal(|ui| {
         if ui
-            .add_enabled(index > 0, egui::Button::new("← früher"))
+            .add_enabled(index > 0, egui::Button::new("Früher"))
             .clicked()
         {
             events.push_back(Event::PhotoMove {
@@ -73,7 +73,7 @@ pub fn photo_options(
             });
         }
         if ui
-            .add_enabled(index + 1 < count, egui::Button::new("später →"))
+            .add_enabled(index + 1 < count, egui::Button::new("Später"))
             .clicked()
         {
             events.push_back(Event::PhotoMove {

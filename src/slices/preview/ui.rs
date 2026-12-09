@@ -17,7 +17,7 @@ use eframe::egui::{self, Color32, Pos2, Rect as EguiRect, Stroke, Ui, Vec2};
 use crate::kernel::{
     events::{Event, ThumbData},
     layout::{cover_crop_uv, LayoutPlan, PageLayout, Rect, SpanPlacement},
-    model::{Book, PhotoId, SectionId, Settings},
+    model::{Book, Photo, PhotoId, SectionId, Settings},
     state::AppState,
 };
 
@@ -91,7 +91,60 @@ pub fn handle(event: &Event, ui: &mut UiState) -> bool {
 
 /// Zoom-Regler für die Buchvorschau (in der Kopfzeile der Hauptfläche).
 pub fn zoom_slider(ui: &mut Ui, ui_state: &mut UiState) {
-    ui.add(egui::Slider::new(&mut ui_state.zoom, 0.4..=2.0).text("Zoom ×"));
+    ui.add(egui::Slider::new(&mut ui_state.zoom, 0.4..=2.0).text("Zoom"));
+}
+
+/// Native Bildausrichtung nach EXIF-Korrektur. Die Buchvorschau zeigt sie
+/// als kleines Vektor-Symbol, damit keine Schrift-Glyphen fehlen können.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum ImageOrientation {
+    Portrait,
+    Landscape,
+    Square,
+}
+
+impl ImageOrientation {
+    fn from_photo(photo: &Photo) -> Self {
+        Self::from_aspect(photo.aspect_ratio())
+    }
+
+    const fn from_aspect(aspect: f64) -> Self {
+        if aspect < 1.0 {
+            Self::Portrait
+        } else if aspect > 1.0 {
+            Self::Landscape
+        } else {
+            Self::Square
+        }
+    }
+
+    const fn label(self) -> &'static str {
+        match self {
+            Self::Portrait => "Hochformat",
+            Self::Landscape => "Querformat",
+            Self::Square => "Quadratisch",
+        }
+    }
+
+    /// Umrißmaße des Bild-Symbols; bei Portrait ist Höhe > Breite, bei
+    /// Landscape umgekehrt. Quadratische Bilder erhalten ein quadratisches Zeichen.
+    const fn glyph_size(self, scale: f32) -> Vec2 {
+        match self {
+            Self::Portrait => Vec2::new(9.0 * scale, 13.0 * scale),
+            Self::Landscape => Vec2::new(13.0 * scale, 9.0 * scale),
+            Self::Square => Vec2::new(11.0 * scale, 11.0 * scale),
+        }
+    }
+}
+
+/// Foto-ID → native Ausrichtung. Einmal pro Spread aufgebaut, damit die
+/// Vorschau nicht für jeden Rahmen erneut durch alle Sektionen laufen muss.
+fn photo_orientations(book: &Book) -> HashMap<PhotoId, ImageOrientation> {
+    book.sections
+        .iter()
+        .flat_map(|section| &section.photos)
+        .map(|photo| (photo.id.clone(), ImageOrientation::from_photo(photo)))
+        .collect()
 }
 
 /// Globaler Seitenindex (0-basiert) -> Index in `Book.sections`.
@@ -191,6 +244,7 @@ pub fn draw_spread(
             .find(|span| span.spread_index == spread_index)
     });
 
+    let orientations = photo_orientations(&state.book);
     let mut clicked = None;
 
     // Linkes Blatt (bei Seite 1 = leere Innenseite des Umschlags).
@@ -203,12 +257,15 @@ pub fn draw_spread(
             page,
             slot,
             &ui_state.textures,
+            &orientations,
             band.is_some(),
             "leere Seite",
         );
         page_caption(ui, slot, index, page_sections, state);
         if let Some(page) = page {
-            if let Some(hit) = collect_clicks(ui, settings, page, slot, spread_index, 0) {
+            if let Some(hit) =
+                collect_clicks(ui, settings, page, slot, spread_index, 0, &orientations)
+            {
                 clicked = Some(hit);
             }
         }
@@ -227,12 +284,15 @@ pub fn draw_spread(
             page,
             slot,
             &ui_state.textures,
+            &orientations,
             band.is_some(),
             "leere Seite",
         );
         page_caption(ui, slot, index, page_sections, state);
         if let Some(page) = page {
-            if let Some(hit) = collect_clicks(ui, settings, page, slot, spread_index, 1) {
+            if let Some(hit) =
+                collect_clicks(ui, settings, page, slot, spread_index, 1, &orientations)
+            {
                 clicked = Some(hit);
             }
         }
@@ -275,12 +335,15 @@ pub fn draw_spread(
             pages_top + Vec2::new(as_f32(span.rect_mm.x * sx), as_f32(span.rect_mm.y * sy)),
             Vec2::new(as_f32(span.rect_mm.w * sx), as_f32(span.rect_mm.h * sy)),
         );
-        draw_band(ui, span, rect, &ui_state.textures);
-        let response = ui.interact(
+        draw_band(ui, span, rect, &ui_state.textures, &orientations);
+        let mut response = ui.interact(
             rect,
             egui::Id::new(("span", spread_index)),
             egui::Sense::click(),
         );
+        if let Some(orientation) = orientations.get(&span.photo_id) {
+            response = response.on_hover_text(orientation.label());
+        }
         if response.hovered() {
             ui.painter().rect_stroke(
                 rect,
@@ -322,15 +385,19 @@ fn collect_clicks(
     slot: EguiRect,
     spread_index: usize,
     half: usize,
+    orientations: &HashMap<PhotoId, ImageOrientation>,
 ) -> Option<(SectionId, PhotoId)> {
     let mut clicked = None;
     for (area_index, area) in page.areas.iter().enumerate() {
         let rect = area_rect(settings, area.rect_mm, slot);
-        let response = ui.interact(
+        let mut response = ui.interact(
             rect,
             egui::Id::new(("area", spread_index, half, area_index)),
             egui::Sense::click(),
         );
+        if let Some(orientation) = orientations.get(&area.photo_id) {
+            response = response.on_hover_text(orientation.label());
+        }
         if response.hovered() {
             ui.painter().rect_stroke(
                 rect,
@@ -356,6 +423,7 @@ fn draw_page(
     page: Option<&PageLayout>,
     slot: EguiRect,
     textures: &HashMap<PhotoId, egui::TextureHandle>,
+    orientations: &HashMap<PhotoId, ImageOrientation>,
     suppress_empty: bool,
     blank_label: &str,
 ) {
@@ -395,6 +463,9 @@ fn draw_page(
         } else {
             painter.rect_filled(rect, 0.0, Color32::from_gray(205));
         }
+        if let Some(orientation) = orientations.get(&area.photo_id) {
+            draw_orientation_badge(painter, rect, *orientation);
+        }
     }
 }
 
@@ -407,6 +478,7 @@ fn draw_band(
     span: &SpanPlacement,
     rect: EguiRect,
     textures: &HashMap<PhotoId, egui::TextureHandle>,
+    orientations: &HashMap<PhotoId, ImageOrientation>,
 ) {
     let painter = ui.painter();
     if let Some(texture) = textures.get(&span.photo_id) {
@@ -419,6 +491,45 @@ fn draw_band(
     } else {
         painter.rect_filled(rect, 0.0, Color32::from_gray(205));
     }
+    if let Some(orientation) = orientations.get(&span.photo_id) {
+        draw_orientation_badge(painter, rect, *orientation);
+    }
+}
+
+/// Kleines, kontrastreiches Ausrichtungs-Symbol oben links im Bildrahmen.
+/// Alle Maße sind begrenzt durch den Rahmen; sehr kleine Slots bekommen kein
+/// überstehendes Badge. Gezeichnet wird ausschließlich mit Vektoren, nicht mit
+/// Unicode-Glyphen (die in eguis Standardschrift teilweise als Kästchen erscheinen).
+fn draw_orientation_badge(painter: &egui::Painter, frame: EguiRect, orientation: ImageOrientation) {
+    let Some(badge) = orientation_badge_rect(frame) else {
+        return;
+    };
+    painter.rect_filled(badge, 4.0, Color32::from_black_alpha(155));
+    let glyph = orientation_glyph_rect(badge, orientation);
+    painter.rect_stroke(
+        glyph,
+        1.0,
+        Stroke::new(1.25, Color32::WHITE),
+        egui::StrokeKind::Inside,
+    );
+}
+
+fn orientation_badge_rect(frame: EguiRect) -> Option<EguiRect> {
+    const INSET: f32 = 4.0;
+    let side = 22.0_f32
+        .min(frame.width() - 2.0 * INSET)
+        .min(frame.height() - 2.0 * INSET);
+    if side < 8.0 {
+        return None;
+    }
+    Some(EguiRect::from_min_size(
+        frame.min + Vec2::splat(INSET),
+        Vec2::splat(side),
+    ))
+}
+
+fn orientation_glyph_rect(badge: EguiRect, orientation: ImageOrientation) -> EguiRect {
+    EguiRect::from_center_size(badge.center(), orientation.glyph_size(badge.width() / 22.0))
 }
 
 fn draw_blank(ui: &Ui, slot: EguiRect, label: &str) {
@@ -466,4 +577,74 @@ fn texture_aspect(texture: &egui::TextureHandle) -> f64 {
     let [width, height] = texture.size();
     let (width, height) = (width.max(1), height.max(1));
     (width as f64) / (height as f64)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn photo(px: (u32, u32), exif_rot: u16) -> Photo {
+        Photo {
+            id: PhotoId::from_literal("orientation"),
+            path: std::path::PathBuf::from("bild.jpg"),
+            px,
+            exif_rot,
+            weight: crate::kernel::model::Weight::Medium,
+            span: false,
+        }
+    }
+
+    #[test]
+    fn orientation_uses_native_aspect_after_exif_rotation() {
+        assert_eq!(
+            ImageOrientation::from_photo(&photo((4000, 3000), 0)),
+            ImageOrientation::Landscape
+        );
+        assert_eq!(
+            ImageOrientation::from_photo(&photo((3000, 4000), 0)),
+            ImageOrientation::Portrait
+        );
+        // Die Datei ist quer gespeichert, wird nach EXIF-Drehung aber hochkant angezeigt.
+        assert_eq!(
+            ImageOrientation::from_photo(&photo((4000, 3000), 6)),
+            ImageOrientation::Portrait
+        );
+        assert_eq!(
+            ImageOrientation::from_photo(&photo((3000, 4000), 90)),
+            ImageOrientation::Landscape
+        );
+        assert_eq!(
+            ImageOrientation::from_photo(&photo((1000, 1000), 0)),
+            ImageOrientation::Square
+        );
+    }
+
+    #[test]
+    fn orientation_badge_stays_inside_its_photo_frame() {
+        let frame = EguiRect::from_min_size(Pos2::new(30.0, 40.0), Vec2::new(120.0, 80.0));
+        for orientation in [
+            ImageOrientation::Portrait,
+            ImageOrientation::Landscape,
+            ImageOrientation::Square,
+        ] {
+            let badge = orientation_badge_rect(frame).expect("Badge passt in den Rahmen");
+            assert!(frame.contains(badge.min) && frame.contains(badge.max));
+
+            let glyph = orientation_glyph_rect(badge, orientation);
+            assert!(badge.contains(glyph.min) && badge.contains(glyph.max));
+            match orientation {
+                ImageOrientation::Portrait => assert!(glyph.height() > glyph.width()),
+                ImageOrientation::Landscape => assert!(glyph.width() > glyph.height()),
+                ImageOrientation::Square => {
+                    assert!((glyph.width() - glyph.height()).abs() < f32::EPSILON);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn very_small_frames_do_not_get_an_oversized_badge() {
+        let frame = EguiRect::from_min_size(Pos2::ZERO, Vec2::new(10.0, 10.0));
+        assert!(orientation_badge_rect(frame).is_none());
+    }
 }

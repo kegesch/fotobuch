@@ -41,7 +41,10 @@ pub fn load(path: &Path) -> Result<Book, ProjectError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::kernel::model::{CropCenter, Photo, PhotoId, Section, SectionId, Weight};
+    use crate::kernel::model::{
+        CropCenter, EmbeddedTemplate, EmbeddedTemplateFile, Photo, PhotoId, Section, SectionId,
+        Weight,
+    };
 
     fn sample_book() -> Book {
         let mut book = Book::new();
@@ -150,6 +153,31 @@ mod tests {
         fs::write(&path, without_crop).expect("Fixtures schreibbar");
         let loaded = load(&path).expect("Alte Datei ladbar");
         assert!(loaded.sections[0].photos[0].crop_center.is_centered());
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn roundtrip_preserves_an_embedded_export_template() {
+        let dir = std::env::temp_dir().join(format!("fotobuch-embedded-{}", std::process::id()));
+        fs::create_dir_all(&dir).expect("Temp-Verzeichnis anlegbar");
+        let path = dir.join("standalone.foto.json");
+        let mut book = sample_book();
+        book.embedded_template = Some(EmbeddedTemplate {
+            data_mcf: "<fotobook/>".to_owned(),
+            files: vec![EmbeddedTemplateFile {
+                name: "folderid.xml".to_owned(),
+                modified: 7,
+                data_hex: "3c666f6c6465722f3e".to_owned(),
+            }],
+        });
+        save(&book, &path).expect("Speichern funktioniert");
+        let loaded = load(&path).expect("Laden funktioniert");
+        assert_eq!(loaded, book);
+        let json = fs::read_to_string(&path).expect("JSON lesbar");
+        assert!(
+            json.contains("embedded_template"),
+            "Vorlage steht direkt im Projekt"
+        );
         fs::remove_dir_all(&dir).ok();
     }
 

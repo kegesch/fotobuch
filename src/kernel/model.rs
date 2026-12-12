@@ -300,11 +300,41 @@ impl Default for Settings {
     }
 }
 
+/// Eine Datei aus der dm-Vorlage, kompakt im Projekt gespeichert.
+///
+/// Binärdaten werden als Hex abgelegt, damit das Projekt ohne zusätzliche
+/// Dependency und ohne Base64-Padding lesbar bleibt. Die große Backup-Zeile
+/// `data.mcf~` wird nicht übernommen (SPEC-13/24).
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct EmbeddedTemplateFile {
+    pub name: String,
+    pub modified: i64,
+    pub data_hex: String,
+}
+
+/// Kompakte, eigenständige Export-Vorlage im `*.foto.json`-Projekt.
+///
+/// `data_mcf` enthält nur das ungepaddete XML (SPEC-13/24). Cover, Spine,
+/// Produktfelder und der `normalpage`-Prototyp bleiben so bytegetreu erhalten
+/// wie die aus der Vorlage gelesene XML-Struktur.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct EmbeddedTemplate {
+    pub data_mcf: String,
+    #[serde(default)]
+    pub files: Vec<EmbeddedTemplateFile>,
+}
+
 /// Das gesamte Projekt (Persistenzformat `*.foto.json`, Version 1).
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct Book {
     pub version: u8,
+    /// Optionaler Herkunftspfad der Vorlage; für Laden/Export nicht erforderlich,
+    /// wenn `embedded_template` gespeichert ist.
+    #[serde(default)]
     pub template: Option<PathBuf>,
+    /// Kompakte Vorlage für einen standalone Export ohne externe `.mcfx`-Datei.
+    #[serde(default)]
+    pub embedded_template: Option<EmbeddedTemplate>,
     pub settings: Settings,
     pub sections: Vec<Section>,
 }
@@ -314,6 +344,7 @@ impl Default for Book {
         Self {
             version: PROJECT_FORMAT_VERSION,
             template: None,
+            embedded_template: None,
             settings: Settings::default(),
             sections: Vec::new(),
         }
@@ -327,6 +358,7 @@ impl Book {
         Self {
             version: PROJECT_FORMAT_VERSION,
             template: None,
+            embedded_template: None,
             settings: Settings::default(),
             sections: Vec::new(),
         }

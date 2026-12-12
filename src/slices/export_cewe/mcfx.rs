@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::Connection;
 
 use super::{page_mapper::MappedBook, template::Template};
 
@@ -14,7 +14,7 @@ pub fn write(
     data_mcf: &[u8],
     mapped: &MappedBook,
 ) -> Result<(), String> {
-    if path == template.path {
+    if template.path.as_deref() == Some(path) {
         return Err("Ziel darf nicht die Vorlage sein".to_owned());
     }
     if path.exists() {
@@ -28,24 +28,13 @@ pub fn write(
         )
         .map_err(|error| error.to_string())?;
 
-    let source = Connection::open_with_flags(&template.path, OpenFlags::SQLITE_OPEN_READ_ONLY)
-        .map_err(|error| error.to_string())?;
-    let mut statement = source
-        .prepare("SELECT Filename, Data, LastModified FROM Files")
-        .map_err(|error| error.to_string())?;
-    let rows = statement
-        .query_map([], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, Vec<u8>>(1)?,
-                row.get::<_, i64>(2)?,
-            ))
-        })
-        .map_err(|error| error.to_string())?;
-    for row in rows {
-        let (name, data, modified) = row.map_err(|error| error.to_string())?;
-        let payload: &[u8] = if name == "data.mcf" { data_mcf } else { &data };
-        insert(&target, &name, payload, modified)?;
+    for file in &template.files {
+        let payload: &[u8] = if file.name == "data.mcf" {
+            data_mcf
+        } else {
+            &file.data
+        };
+        insert(&target, &file.name, payload, file.modified)?;
     }
 
     for (name, bytes) in &mapped.images {

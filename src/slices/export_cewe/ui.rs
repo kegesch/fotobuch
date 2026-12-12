@@ -9,11 +9,21 @@ use crate::kernel::{events::Event, state::AppState};
 /// Export-Panel. Die harte L3-Regel wird im Status-Text explizit benannt.
 pub fn ui(ui: &mut Ui, state: &AppState, events: &mut VecDeque<Event>) {
     ui.heading("Export (.mcfx)");
-    let template = state.book.template.as_ref().map_or_else(
-        || "keine Vorlage gewählt".to_owned(),
-        |path| path.display().to_string(),
-    );
-    ui.label(template);
+    if state.book.embedded_template.is_some() {
+        ui.label("Vorlage: kompakt im Projekt gespeichert (standalone-Export möglich)");
+    } else if let Some(path) = state.book.template.as_ref() {
+        ui.label(format!("Vorlage (extern): {}", path.display()));
+    } else {
+        ui.label("Keine Vorlage im Projekt gespeichert.");
+    }
+    if ui.button("Vorlage wählen / ersetzen…").clicked() {
+        if let Some(path) = rfd::FileDialog::new()
+            .add_filter("dm-Projekt", &["mcfx"])
+            .pick_file()
+        {
+            events.push_back(Event::TemplateChanged(path));
+        }
+    }
     if ui.button("Als .mcfx exportieren…").clicked() {
         if let Some(path) = rfd::FileDialog::new()
             .add_filter("CEWE Fotobuch", &["mcfx"])

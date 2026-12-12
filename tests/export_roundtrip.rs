@@ -16,7 +16,7 @@ use fotobuch::{
         state::AppState,
     },
     slices::{
-        export_cewe::{data_mcf, fixture, use_case, verify},
+        export_cewe::{data_mcf, fixture, template, use_case, verify},
         layout::solver,
     },
 };
@@ -260,6 +260,141 @@ fn normalpage_bundle_defines_layout_geometry() {
     assert!(events.is_empty(), "Template-Fehler: {events:?}");
     assert!((state.book.settings.page_width_mm - 210.0).abs() < f64::EPSILON);
     assert!((state.book.settings.page_height_mm - 290.0).abs() < f64::EPSILON);
+
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn selecting_a_template_embeds_a_compact_standalone_profile() {
+    // SPEC-24: Die Vorlage wird nicht nur als Pfad gemerkt, sondern ohne
+    // CEWE-Padding und ohne die große Backup-Zeile ins Projekt übernommen.
+    let dir = std::env::temp_dir().join(format!(
+        "fotobuch-l2-embedded-select-{}",
+        std::process::id()
+    ));
+    fs::create_dir_all(&dir).expect("Temp-Verzeichnis anlegbar");
+    let template_path = dir.join("template.mcfx");
+    fixture::create_template(&template_path, 6).expect("Template erzeugt");
+
+    let connection = Connection::open(&template_path).expect("Template ist SQLite");
+    let data_mcf: Vec<u8> = connection
+        .query_row(
+            "SELECT Data FROM Files WHERE Filename='data.mcf'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("data.mcf lesbar");
+    let mut padded = data_mcf;
+    padded.extend(std::iter::repeat_n(0_u8, 4 * 1024 * 1024));
+    connection
+        .execute(
+            "UPDATE Files SET Data = ?1 WHERE Filename='data.mcf'",
+            [padded],
+        )
+        .expect("Padding schreibbar");
+    connection
+        .execute(
+            "INSERT INTO Files(Filename, Data, LastModified) VALUES ('data.mcf~', ?1, 0)",
+            [vec![0_u8; 1_048_576]],
+        )
+        .expect("Backup-Zeile schreibbar");
+    drop(connection);
+
+    let mut state = AppState {
+        book: fixture_book(&dir),
+        ..AppState::default()
+    };
+    let mut events = VecDeque::new();
+    assert!(use_case::handle(
+        &Event::TemplateChanged(template_path.clone()),
+        &mut state,
+        &mut events,
+    ));
+    assert!(events.is_empty(), "Template-Fehler: {events:?}");
+    let embedded = state
+        .book
+        .embedded_template
+        .as_ref()
+        .expect("Vorlage ist eingebettet");
+    assert!(
+        !embedded.files.iter().any(|file| file.name == "data.mcf~"),
+        "Backup-Zeile wird nicht ins Projekt übernommen"
+    );
+    assert!(
+        embedded.data_mcf.len() < 1_000_000,
+        "XML ist ungepaddet: {} Bytes",
+        embedded.data_mcf.len()
+    );
+    assert!((state.book.settings.page_width_mm - 210.0).abs() < f64::EPSILON);
+    assert!((state.book.settings.page_height_mm - 290.0).abs() < f64::EPSILON);
+
+    fs::remove_file(&template_path).expect("Originale Vorlage entfernbar");
+    state.layout = Some(solver::solve(&state.book));
+    let output = dir.join("standalone.mcfx");
+    events.clear();
+    assert!(use_case::handle(
+        &Event::RequestExport(output.clone()),
+        &mut state,
+        &mut events,
+    ));
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, Event::ExportFinished(_))),
+        "Export ohne externe Vorlage: {events:?}"
+    );
+    let report = verify::verify(&output, None).expect("Verifikation ausführbar");
+    assert!(
+        report.is_ok(),
+        "L2-Prüfungen ohne externe Vorlage grün: {:?}",
+        report.issues()
+    );
+
+    assert!(use_case::handle(
+        &Event::TemplateRemoved,
+        &mut state,
+        &mut events,
+    ));
+    assert!(state.book.embedded_template.is_none());
+    assert!(state.book.template.is_none());
+    assert!((state.book.settings.page_width_mm - 210.0).abs() < f64::EPSILON);
+    assert!((state.book.settings.page_height_mm - 290.0).abs() < f64::EPSILON);
+
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn export_blocks_when_project_dimensions_do_not_match_the_embedded_template() {
+    let dir = std::env::temp_dir().join(format!(
+        "fotobuch-l2-embedded-mismatch-{}",
+        std::process::id()
+    ));
+    fs::create_dir_all(&dir).expect("Temp-Verzeichnis anlegbar");
+    let template_path = dir.join("template.mcfx");
+    fixture::create_template(&template_path, 6).expect("Template erzeugt");
+    let template = template::Template::load(&template_path).expect("Template lesbar");
+
+    let mut state = AppState {
+        book: fixture_book(&dir),
+        ..AppState::default()
+    };
+    state.book.embedded_template = Some(template.to_embedded().expect("Vorlage einbettbar"));
+    // Maße bleiben bewusst bei 210×210, die Vorlage hat 210×290.
+    state.layout = Some(solver::solve(&state.book));
+    let output = dir.join("mismatch.mcfx");
+    let mut events = VecDeque::new();
+    assert!(use_case::handle(
+        &Event::RequestExport(output.clone()),
+        &mut state,
+        &mut events,
+    ));
+    assert!(
+        events
+            .iter()
+            .any(|event| matches!(event, Event::Error(message) if message.contains("Seitenmaße"))),
+        "Abweichung muss gemeldet werden: {events:?}"
+    );
+    assert!(!output.exists(), "Kein Export bei Maßabweichung");
 
     fs::remove_dir_all(&dir).ok();
 }

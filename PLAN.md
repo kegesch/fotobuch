@@ -84,6 +84,16 @@ BLOB bleiben unverändert; „Bildausschnitt zurücksetzen“ stellt die Mitte w
 her. Die Projektdatei bleibt Version 1 — alte Dateien laden mit zentriertem
 Standardwert.
 
+**Neu (2026-12-12): Standalone-Projekt mit eingebetteter Vorlage.** Die
+`*.foto.json` bleibt ohne externe dm-Vorlage lad- und bearbeitbar. Beim
+Übernehmen einer Vorlage werden die für den Export benötigten Daten kompakt
+eingebettet: ungepaddetes `data.mcf`-XML plus alle `Files`-Zeilen außer der
+optionalen Backup-Zeile `data.mcf~` (SPEC-24). Padding und Backup bleiben
+draußen, Cover/Spine/Produktfelder bleiben erhalten. Der Export rekonstruiert
+die `.mcfx` daraus und benötigt die Originaldatei nicht mehr; der Pfad ist nur
+ein Herkunftsmarker. „Vorlage entfernen“ behält die Seitenmaße und schaltet sie
+wieder manuell. Details: `docs/VALIDATION.md` L2, SPEC-24.
+
 **Neu (2026-12-12): Manuelle Rahmen-Korrektur.** Zusätzlich zum Auto-Layout
 läs sich jedes ausgewählte Foto an acht blauen Griffen ziehen: Seiten verändern
 Breite oder Höhe, Ecken skalieren proportional. Die harten AR-Grenzen, Ränder

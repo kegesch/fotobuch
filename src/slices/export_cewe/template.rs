@@ -10,6 +10,8 @@ use rusqlite::{Connection, OpenFlags};
 use thiserror::Error;
 use xmltree::Element;
 
+use crate::kernel::model::{EmbeddedTemplate, EmbeddedTemplateFile};
+
 /// Fehler beim Öffnen einer Vorlage.
 #[derive(Debug, Error)]
 pub enum TemplateError {
@@ -19,6 +21,12 @@ pub enum TemplateError {
     /// `data.mcf` ist kein gültiges XML.
     #[error("data.mcf Parsefehler: {0}")]
     Xml(#[from] xmltree::ParseError),
+    /// XML ist kein UTF-8-Text.
+    #[error("Template-Text ist kein UTF-8: {0}")]
+    Utf8(#[from] std::string::FromUtf8Error),
+    /// Eine kompakt gespeicherte Datei ist kein gültiges Hex.
+    #[error("Ungültige Template-Datei {name}: {error}")]
+    InvalidHex { name: String, error: String },
     /// Erwarteter Knoten fehlt.
     #[error("Template unvollständig: {0}")]
     Incomplete(String),
@@ -30,13 +38,28 @@ impl From<TemplateError> for String {
     }
 }
 
+/// Eine Datei aus der dm-Vorlage.
+#[derive(Debug)]
+pub struct TemplateFile {
+    pub name: String,
+    pub data: Vec<u8>,
+    pub modified: i64,
+}
+
 /// Eine geladene dm-Vorlage.
+///
+/// `path` ist nur bei einer externen `.mcfx` gesetzt. Eine eingebettete
+/// Vorlage (SPEC-24) lebt vollständig im Projekt-JSON und exportiert ohne
+/// die Originaldatei.
 #[derive(Debug)]
 pub struct Template {
-    pub path: PathBuf,
+    pub path: Option<PathBuf>,
     pub data_mcf: Vec<u8>,
     pub folderid_xml: Vec<u8>,
     pub root: Element,
+    /// Alle Zeilen der Vorlage, die beim Export unverändert übernommen werden.
+    /// `data.mcf` wird beim Schreiben durch das erzeugte Buch ersetzt.
+    pub files: Vec<TemplateFile>,
 }
 
 impl Template {
@@ -53,15 +76,71 @@ impl Template {
             [],
             |row| row.get(0),
         )?;
+        let files = load_files(&connection)?;
         // SPEC-13: dm legt hinter das XML ein 4-MiB-Padding aus 0xFB-/0x00-
         // Bytes. Das ist Container-Padding, kein XML-Inhalt.
         let root = Element::parse(xml_payload(&data_mcf))?;
         Ok(Self {
-            path: path.to_path_buf(),
+            path: Some(path.to_path_buf()),
             data_mcf,
             folderid_xml,
             root,
+            files,
         })
+    }
+
+    /// Baut eine Vorlage aus den kompakt im Projekt gespeicherten Daten (SPEC-24).
+    pub fn from_embedded(embedded: &EmbeddedTemplate) -> Result<Self, TemplateError> {
+        let data_mcf = embedded.data_mcf.as_bytes().to_vec();
+        let root = Element::parse(xml_payload(&data_mcf))?;
+        let mut files = vec![TemplateFile {
+            name: "data.mcf".to_owned(),
+            data: data_mcf.clone(),
+            modified: 0,
+        }];
+        for file in &embedded.files {
+            if file.name == "data.mcf" {
+                continue;
+            }
+            files.push(TemplateFile {
+                name: file.name.clone(),
+                data: decode_hex(&file.name, &file.data_hex)?,
+                modified: file.modified,
+            });
+        }
+        let folderid_xml = files
+            .iter()
+            .find(|file| file.name == "folderid.xml")
+            .map(|file| file.data.clone())
+            .ok_or_else(|| TemplateError::Incomplete("folderid.xml".to_owned()))?;
+        Ok(Self {
+            path: None,
+            data_mcf,
+            folderid_xml,
+            root,
+            files,
+        })
+    }
+
+    /// Erzeugt die kompakte Projektform (SPEC-24).
+    ///
+    /// `data.mcf` wird ohne CEWE-Padding gespeichert; die bis zu 4 `MiB` große
+    /// Backup-Zeile `data.mcf~` ist laut SPEC-13 optional und wird bewusst
+    /// ausgelassen. Alle übrigen Zeilen bleiben erhalten.
+    pub fn to_embedded(&self) -> Result<EmbeddedTemplate, TemplateError> {
+        let data_mcf = String::from_utf8(xml_payload(&self.data_mcf).to_vec())?;
+        let mut files = Vec::new();
+        for file in &self.files {
+            if file.name == "data.mcf" || file.name == "data.mcf~" {
+                continue;
+            }
+            files.push(EmbeddedTemplateFile {
+                name: file.name.clone(),
+                modified: file.modified,
+                data_hex: encode_hex(&file.data),
+            });
+        }
+        Ok(EmbeddedTemplate { data_mcf, files })
     }
 
     /// Produktspezifische Felder, die bytegleich übernommen werden müssen (SPEC-05).
@@ -139,6 +218,65 @@ impl Template {
             .into_iter()
             .find(|element| page_type(element) == Some("normalpage"))
     }
+}
+
+/// Liest alle Zeilen der Vorlage, damit der Export sie unverändert übernehmen kann.
+fn load_files(connection: &Connection) -> Result<Vec<TemplateFile>, TemplateError> {
+    let mut statement = connection
+        .prepare("SELECT Filename, Data, LastModified FROM Files ORDER BY Filename")
+        .map_err(TemplateError::from)?;
+    let rows = statement
+        .query_map([], |row| {
+            Ok(TemplateFile {
+                name: row.get(0)?,
+                data: row.get(1)?,
+                modified: row.get(2)?,
+            })
+        })
+        .map_err(TemplateError::from)?;
+    let mut files = Vec::new();
+    for row in rows {
+        files.push(row.map_err(TemplateError::from)?);
+    }
+    Ok(files)
+}
+
+/// Hex-Kodierung ohne zusätzliche Dependency (zwei Zeichen pro Byte).
+fn encode_hex(data: &[u8]) -> String {
+    data.iter()
+        .fold(String::with_capacity(data.len() * 2), |mut output, byte| {
+            output.push(char::from_digit(u32::from(byte >> 4), 16).unwrap_or('0'));
+            output.push(char::from_digit(u32::from(byte & 0x0F), 16).unwrap_or('0'));
+            output
+        })
+}
+
+/// Hex-Dekodierung einer im Projekt gespeicherten Datei.
+fn decode_hex(name: &str, text: &str) -> Result<Vec<u8>, TemplateError> {
+    if text.len() % 2 != 0 {
+        return Err(TemplateError::InvalidHex {
+            name: name.to_owned(),
+            error: "ungerade Länge".to_owned(),
+        });
+    }
+    text.as_bytes()
+        .chunks_exact(2)
+        .map(|pair| {
+            let high = char::from(pair[0]).to_digit(16);
+            let low = char::from(pair[1]).to_digit(16);
+            match (high, low) {
+                (Some(high), Some(low)) => {
+                    let high = u8::try_from(high).unwrap_or(0);
+                    let low = u8::try_from(low).unwrap_or(0);
+                    Ok((high << 4) | low)
+                }
+                _ => Err(TemplateError::InvalidHex {
+                    name: name.to_owned(),
+                    error: "kein Hex-Byte".to_owned(),
+                }),
+            }
+        })
+        .collect()
 }
 
 /// Entfernt ausschließlich das dokumentierte CEWE-Padding am XML-Ende.

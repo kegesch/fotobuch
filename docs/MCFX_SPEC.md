@@ -52,6 +52,7 @@
 | **SPEC-21** | Der `normalpage`-`bundlesize` ist maßgeblich für die innere Spread-Geometrie: Breite = ganze Doppelseite, Höhe = Einzelblatt. Der `fullcover`-Bundle kann wegen Beschnitt größer sein und darf nicht für Seitenhälfte oder Layout-Breite verwendet werden. Beim Wählen/Laden einer Vorlage werden die Layout-Seitenmaße daraus übernommen (`Breite/20`, `Höhe/10` in mm). | `verified` | lokale dm-Vorlage `quadratisch.mcfx`: normalpage 4100×2050, fullcover 4275×2100; 2026-12-12 |
 | **SPEC-22** | `<area>` ist ein **direktes Kind** von `<page>`; ein `<content>`-Wrapper existiert im dm-8.1.3-Format nicht. Der Export muss Areas daher direkt an den geklonten `normalpage`-Prototyp anhängen. | `verified` | lokale dm-Vorlagen `quadratisch.mcfx` und `MeinSchiff2025.mcfx`; unabhängiger Reader `cewe2pdf` 1.1/build 288; 2026-12-12 |
 | **SPEC-23** | Der Inhalt der ersten Buchseite steht im **ersten `emptypage pagenr="0"`** nach dem Cover; der `normalpage pagenr="1"` bleibt leer. Der Export ersetzt die Areas dieses öffnenden `emptypage` durch die gemappte Seite 1 und erzeugt den ersten `normalpage` ohne Bild-Areas. | `verified` | lokales CEWE-Buch `MeinSchiff2025.mcfx`; unabhängiger Reader `cewe2pdf` 1.1/build 288; 2026-12-12 |
+| **SPEC-24** | Ein `*.foto.json`-Projekt kann die Export-Vorlage kompakt einbetten: ungepaddetes `data.mcf`-XML plus alle `Files`-Zeilen außer `data.mcf` und `data.mcf~`. Backup und Padding sind optional (SPEC-13). Der Export rekonstruiert daraus eine vollständige `.mcfx` und benötigt die externe Datei nicht. Cover, Spine, Produktfelder und `normalpage`-Prototyp bleiben XML-getreu erhalten. Die dm-GUI-Kompatibilität bleibt L3. | `verified` (L2-Struktur), GUI L3 offen | Implementierung `slices/export_cewe/template.rs`; `export_roundtrip::selecting_a_template_embeds_a_compact_standalone_profile`, 2026-12-12 |
 
 ## Nicht im Scope, aber dokumentiert (damit niemand sie „zufällig" einbaut)
 
@@ -67,6 +68,8 @@
 ## Export-Strategie (Preserve-and-Replace)
 
 1. `rusqlite` öffnet die **dm-Vorlage**, liest `data.mcf` + `folderid.xml`.
+   Bei einer im Projekt eingebetteten Vorlage (SPEC-24) entfällt dieser Schritt:
+   XML und Dateien kommen aus dem `*.foto.json`, die externe Datei wird nicht gebraucht.
 2. `xmltree` parst `data.mcf` in ein DOM. **Alle Nicht-`page`-Knoten bleiben unverändert**
    (Hashvergleich in L2, SPEC-05/09).
 3. `page_mapper.rs` bildet unsere N **Einzelblätter** auf CEWE-Seitenknoten ab (SPEC-06/07/08),

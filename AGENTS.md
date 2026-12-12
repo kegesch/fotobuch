@@ -67,6 +67,15 @@ Immich müssen die Finalbilder vor dem Sektionsaufbau materialisiert werden —
 Vorschaubilder dürfen nicht in Sektionen oder Export landen. Der komplette Lauf
 ist ein Undo-Schritt. Siehe `docs/VALIDATION.md` L1.21.
 
+**Standalone-Projekt (Beschluss 2026-12-12, ausdrückliche Nutzer-Freigabe):**
+Die `*.foto.json` bleibt ohne externe dm-Vorlage lad- und bearbeitbar. Beim
+Übernehmen einer Vorlage werden die für den Export benötigten Daten kompakt
+eingebettet: ungepaddetes `data.mcf`-XML plus alle `Files`-Zeilen außer der
+optionalen Backup-Zeile `data.mcf~` (SPEC-24). Der Export rekonstruiert die
+`.mcfx` daraus und benötigt die Originaldatei nicht mehr; der Vorlagenpfad ist
+nur ein Herkunftsmarker. „Vorlage entfernen“ behält die Seitenmaße und schaltet
+sie wieder manuell. Alte Projekte ohne `embedded_template` laden weiterhin.
+
 ## 2. Harte Verben — NIEMALS tun
 
 - ❌ **Kein Strecken und kein destruktives Cropping.** Fotos werden nie verzerrt und die

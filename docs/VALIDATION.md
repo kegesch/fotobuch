@@ -332,6 +332,16 @@ Erzeugt eine `.mcfx` aus einem Fixture-Buch, liest sie mit `rusqlite` zurück un
 | 10 | Jeder `safecontainer:/…`-Verweis → existierende BLOB-Zeile → gültiges JPEG/PNG | SPEC-12 |
 | 11 | `cutout.scale > 0`, keine `NaN`/`Inf`, `left`/`top` finite (signierte 0,1-mm-Offsets; Crop-Viewport bleibt nicht-destruktiv) | SPEC-11/19 |
 | 12 | `data.mcf` Snapshot == `validation/fixtures/minimal.data.mcf.xml` | — |
+| 13 | **Eingebettete Vorlage (SPEC-24):** Nach Löschen der externen `.mcfx` exportiert das Projekt standalone; `data.mcf` ist ungepaddet, `data.mcf~` fehlt im Projekt; eine Maßabweichung blockiert den Export. | SPEC-24 |
+
+**Standalone-Projekt (SPEC-24):** Der Test
+`selecting_a_template_embeds_a_compact_standalone_profile` hängt an der Vorlage
+4 MiB Padding und eine 1-MiB-Backup-Zeile an, übernimmt sie per `TemplateChanged`,
+löscht die Originaldatei und exportiert anschließend nur aus dem Projekt-JSON.
+Geprüft werden: eingebettetes XML < 1 MB, keine `data.mcf~`-Zeile, übernommene
+Seitenmaße, erfolgreicher `verify`-Lauf und das Entfernen der Vorlage ohne
+Maßverlust. `export_blocks_when_project_dimensions_do_not_match_the_embedded_template`
+sichert die harte Maßprüfung vor dem Export ab.
 
 **Erste Buchseite (SPEC-23):** Checks 8–11 gelten für die normalen Seiten **und** das
 öffnende `emptypage pagenr="0"`, das die Areas der ersten Buchseite trägt. Der

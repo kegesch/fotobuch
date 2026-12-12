@@ -10,6 +10,51 @@ use crate::kernel::{events::Event, model::Weight, state::AppState};
 pub fn ui(ui: &mut Ui, state: &mut AppState, events: &mut VecDeque<Event>) {
     ui.heading("Einstellungen");
     let mut settings = state.book.settings.clone();
+    let has_embedded = state.book.embedded_template.is_some();
+
+    ui.label("dm-Vorlage (.mcfx)");
+    if has_embedded {
+        ui.label("Vorlage ist kompakt im Projekt gespeichert · Seitenmaße übernommen");
+    } else if let Some(path) = state.book.template.as_ref() {
+        ui.label(format!(
+            "Pfad gespeichert, aber nicht eingebettet: {}",
+            path.display()
+        ));
+    } else {
+        ui.label("Keine Vorlage · Seitenmaße werden manuell eingestellt");
+    }
+    let pick_label = if has_embedded {
+        "Vorlage ersetzen…"
+    } else {
+        "Vorlage wählen…"
+    };
+    if ui.button(pick_label).clicked() {
+        if let Some(path) = rfd::FileDialog::new()
+            .add_filter("dm-Projekt", &["mcfx"])
+            .pick_file()
+        {
+            events.push_back(Event::TemplateChanged(path));
+        }
+    }
+    if has_embedded && ui.button("Vorlage entfernen").clicked() {
+        events.push_back(Event::TemplateRemoved);
+    }
+
+    ui.separator();
+    if has_embedded {
+        ui.label("Seite mm (aus Vorlage)");
+        ui.label(format!(
+            "{:.1} × {:.1} mm",
+            state.book.settings.page_width_mm, state.book.settings.page_height_mm
+        ));
+    } else {
+        ui.horizontal(|ui| {
+            ui.label("Seite mm");
+            ui.add(egui::DragValue::new(&mut settings.page_width_mm).range(50.0..=600.0));
+            ui.label("x");
+            ui.add(egui::DragValue::new(&mut settings.page_height_mm).range(50.0..=600.0));
+        });
+    }
 
     ui.horizontal(|ui| {
         ui.label("Abstand mm");
@@ -27,12 +72,6 @@ pub fn ui(ui: &mut Ui, state: &mut AppState, events: &mut VecDeque<Event>) {
         ui.label("Min. Slot mm");
         ui.add(egui::DragValue::new(&mut settings.min_slot_mm).range(0.0..=100.0));
     });
-    ui.horizontal(|ui| {
-        ui.label("Seite mm");
-        ui.add(egui::DragValue::new(&mut settings.page_width_mm).range(50.0..=600.0));
-        ui.label("x");
-        ui.add(egui::DragValue::new(&mut settings.page_height_mm).range(50.0..=600.0));
-    });
 
     ui.separator();
     ui.label("Gewichts-Ratios");
@@ -48,22 +87,5 @@ pub fn ui(ui: &mut Ui, state: &mut AppState, events: &mut VecDeque<Event>) {
 
     if settings != state.book.settings {
         events.push_back(Event::SettingsChanged(settings));
-    }
-
-    ui.separator();
-    ui.label("dm-Vorlage (.mcfx)");
-    let template = state
-        .book
-        .template
-        .as_ref()
-        .map_or_else(|| "keine".to_owned(), |path| path.display().to_string());
-    ui.label(template);
-    if ui.button("Vorlage wählen…").clicked() {
-        if let Some(path) = rfd::FileDialog::new()
-            .add_filter("dm-Projekt", &["mcfx"])
-            .pick_file()
-        {
-            events.push_back(Event::TemplateChanged(path));
-        }
     }
 }

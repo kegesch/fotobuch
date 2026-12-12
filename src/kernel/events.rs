@@ -130,8 +130,10 @@ pub enum Event {
     // settings
     /// Einstellungen ersetzen.
     SettingsChanged(Settings),
-    /// dm-Template-Pfad setzen.
+    /// dm-Template laden, kompakt ins Projekt übernehmen und Seitenmaße setzen.
     TemplateChanged(PathBuf),
+    /// Eingebettete Vorlage entfernen und Seitenmaße manuell weiterverwenden.
+    TemplateRemoved,
 
     // layout
     /// Layout neu berechnen (Debounce in `layout::use_case`).

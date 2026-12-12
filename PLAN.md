@@ -111,6 +111,14 @@ Echter Smoke-Test: 279/279 Vorschaubilder in 5,9 s / 6,6 MB, 2 Drops in
 251 ms, `DECODE_OK`, `AUFSTEIGEND=true`. **Alle 279** statt 112 sichtbar.
 HEIC-Finalbilder sind 1440×1920 JPEG — Qualität für große Rahmen bleibt L4.
 
+**Neu (2026-12-12): Persistenter Thumbnail-Cache.** Der `photos`-Slice speichert
+fertige 256-px-Thumbnails zusätzlich zum RAM-Cache im OS-Cache-Verzeichnis
+(`%LOCALAPPDATA%\fotobuch\thumbnails` bzw. `$XDG_CACHE_HOME/fotobuch/thumbnails`).
+Der Schlüssel enthält kanonischen Pfad, Dateilänge und Änderungszeit; veränderte
+Originale erhalten dadurch automatisch ein neues Thumbnail. Defekte Cache-Einträge
+werden ignoriert und aus dem Original neu erzeugt. Dadurch müssen beim Öffnen eines
+Projekts nach einem Programmneustart nur noch unbekannte Bilder dekodiert werden.
+
 ---
 
 # 0. Setup & Arbeitsregeln — *vor* dem ersten Feature-Code

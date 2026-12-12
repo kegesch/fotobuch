@@ -7,10 +7,14 @@
 //! * **Dedupe pro Pfad**: ein Bild, das zugleich in der Ablage und in einer
 //!   Sektion liegt, wird nur **einmal** dekodiert und an alle Foto-IDs verteilt,
 //! * Ergebnis-Cache: erneute Anfragen (z. B. nach „Ordner öffnen") sind sofort
-//!   fertig, ohne erneuten Decode.
+//!   fertig, ohne erneuten Decode;
+//! * persistenter Cache im OS-Cache-Verzeichnis: auch nach einem Neustart
+//!   werden bereits vorhandene Thumbnails nicht erneut dekodiert.
 
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
+    collections::{hash_map::DefaultHasher, HashMap, HashSet, VecDeque},
+    env, fs,
+    hash::{Hash, Hasher},
     path::{Path, PathBuf},
     sync::{
         mpsc::{self, Receiver, Sender},
@@ -21,11 +25,12 @@ use std::{
 
 use crate::kernel::{events::ThumbData, model::PhotoId};
 
-/// Ein Decode-Auftrag. Nur der Pfad — die Foto-IDs verwaltet der Hauptthread,
-/// damit ein Pfad mehreren IDs zugeordnet werden kann.
+/// Ein Decode-Auftrag. Pfad und Cache-Verzeichnis — die Foto-IDs verwaltet der
+/// Hauptthread, damit ein Pfad mehreren IDs zugeordnet werden kann.
 #[derive(Debug)]
 struct Job {
     path: PathBuf,
+    cache_dir: Option<PathBuf>,
 }
 
 /// Rohes Ergebnis eines Workers (noch ohne Foto-ID).
@@ -47,6 +52,8 @@ pub struct ThumbResult {
 pub struct ThumbLoader {
     jobs_tx: Sender<Job>,
     results_rx: Receiver<WorkerResult>,
+    /// Dauerhafter Cache für Thumbnails aus früheren Programmstarts.
+    cache_dir: Option<PathBuf>,
     /// Bereits dekodierte Pfade → sofortige Antwort bei erneuter Anfrage.
     cache: HashMap<PathBuf, Result<ThumbData, String>>,
     /// In Arbeit: Pfad → alle Foto-IDs, die auf das Ergebnis warten.
@@ -68,6 +75,11 @@ impl ThumbLoader {
     /// Startet den Decode-Thread-Pool.
     #[must_use]
     pub fn new() -> Self {
+        Self::with_cache_dir(default_cache_dir())
+    }
+
+    /// Wie `new`, aber mit explizitem Cache-Verzeichnis für Tests.
+    fn with_cache_dir(cache_dir: Option<PathBuf>) -> Self {
         let (jobs_tx, jobs_rx) = mpsc::channel::<Job>();
         let (results_tx, results_rx) = mpsc::channel::<WorkerResult>();
         let shared_rx = Arc::new(Mutex::new(jobs_rx));
@@ -80,6 +92,7 @@ impl ThumbLoader {
         Self {
             jobs_tx,
             results_rx,
+            cache_dir,
             cache: HashMap::new(),
             waiting: HashMap::new(),
             seen: HashSet::new(),
@@ -105,7 +118,10 @@ impl ThumbLoader {
             return;
         }
         self.waiting.insert(path.clone(), vec![id]);
-        let _ = self.jobs_tx.send(Job { path });
+        let _ = self.jobs_tx.send(Job {
+            path,
+            cache_dir: self.cache_dir.clone(),
+        });
     }
 
     /// Nimmt das nächste fertige Thumbnail entgegen. Verdaut zunächst alle
@@ -151,7 +167,7 @@ fn worker_loop(rx: Arc<Mutex<Receiver<Job>>>, tx: Sender<WorkerResult>) {
             };
             job
         };
-        let data = decode_thumbnail(&job.path);
+        let data = decode_thumbnail(&job.path, job.cache_dir.as_deref());
         if tx
             .send(WorkerResult {
                 path: job.path,
@@ -164,7 +180,13 @@ fn worker_loop(rx: Arc<Mutex<Receiver<Job>>>, tx: Sender<WorkerResult>) {
     }
 }
 
-fn decode_thumbnail(path: &Path) -> Result<ThumbData, String> {
+fn decode_thumbnail(path: &Path, cache_dir: Option<&Path>) -> Result<ThumbData, String> {
+    if let Some(dir) = cache_dir {
+        if let Some(cached) = load_cached_thumbnail(path, dir) {
+            return Ok(cached);
+        }
+    }
+
     // `image::open` wählt den Decoder allein nach der Dateiendung. Cache-Dateien
     // können vorübergehend andere Bytes enthalten (Immich-Vorschauen in .jpg),
     // daher das Format aus den Magic Bytes raten. Für normal benannte Dateien
@@ -178,11 +200,92 @@ fn decode_thumbnail(path: &Path) -> Result<ThumbData, String> {
     let small = image.thumbnail(256, 256);
     let rgba = small.to_rgba8();
     let (width, height) = rgba.dimensions();
-    Ok(ThumbData {
+    let data = ThumbData {
         width,
         height,
         rgba: Arc::new(rgba.into_raw()),
+    };
+    if let Some(dir) = cache_dir {
+        store_cached_thumbnail(path, dir, &data);
+    }
+    Ok(data)
+}
+
+/// Cache-Wurzel im nutzerbezogenen Datenverzeichnis. Bewusst ohne zusätzliche
+/// `dirs`-Dependency; auf Windows ist `LOCALAPPDATA` immer gesetzt.
+fn default_cache_dir() -> Option<PathBuf> {
+    #[cfg(windows)]
+    {
+        env::var_os("LOCALAPPDATA")
+            .map(|base| PathBuf::from(base).join("fotobuch").join("thumbnails"))
+    }
+
+    #[cfg(not(windows))]
+    {
+        let base = env::var_os("XDG_CACHE_HOME").map_or_else(
+            || env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache")),
+            |xdg| Some(PathBuf::from(xdg)),
+        );
+        base.map(|path| path.join("fotobuch").join("thumbnails"))
+    }
+}
+
+/// Cache-Schlüssel aus Pfad, Dateilänge und Änderungszeit. Dadurch wird ein
+/// verändertes Original nicht versehentlich mit einem alten Thumbnail belegt.
+fn thumbnail_cache_path(path: &Path, root: &Path) -> Option<PathBuf> {
+    let metadata = fs::metadata(path).ok()?;
+    let modified = metadata.modified().ok()?;
+    let identity = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let mut hasher = DefaultHasher::new();
+    identity.hash(&mut hasher);
+    metadata.len().hash(&mut hasher);
+    modified.hash(&mut hasher);
+    Some(root.join(format!("{:016x}.thumb", hasher.finish())))
+}
+
+fn load_cached_thumbnail(path: &Path, root: &Path) -> Option<ThumbData> {
+    let cache_path = thumbnail_cache_path(path, root)?;
+    let bytes = fs::read(cache_path).ok()?;
+    parse_cached_thumbnail(&bytes)
+}
+
+fn parse_cached_thumbnail(bytes: &[u8]) -> Option<ThumbData> {
+    const MAGIC: &[u8; 4] = b"FTB1";
+    const HEADER_BYTES: usize = 12;
+    const MAX_EDGE: u32 = 256;
+
+    if bytes.len() < HEADER_BYTES || &bytes[..4] != MAGIC {
+        return None;
+    }
+    let width = u32::from_le_bytes(bytes[4..8].try_into().ok()?);
+    let height = u32::from_le_bytes(bytes[8..12].try_into().ok()?);
+    if width == 0 || height == 0 || width > MAX_EDGE || height > MAX_EDGE {
+        return None;
+    }
+    let rgba_len = width.checked_mul(height)?.checked_mul(4)?;
+    if usize::try_from(rgba_len).ok()? != bytes.len() - HEADER_BYTES {
+        return None;
+    }
+    Some(ThumbData {
+        width,
+        height,
+        rgba: Arc::new(bytes[HEADER_BYTES..].to_vec()),
     })
+}
+
+fn store_cached_thumbnail(path: &Path, root: &Path, data: &ThumbData) {
+    let Some(cache_path) = thumbnail_cache_path(path, root) else {
+        return;
+    };
+    if fs::create_dir_all(root).is_err() {
+        return;
+    }
+    let mut bytes = Vec::with_capacity(12 + data.rgba.len());
+    bytes.extend_from_slice(b"FTB1");
+    bytes.extend_from_slice(&data.width.to_le_bytes());
+    bytes.extend_from_slice(&data.height.to_le_bytes());
+    bytes.extend_from_slice(&data.rgba);
+    let _ = fs::write(cache_path, bytes);
 }
 
 #[cfg(test)]
@@ -218,11 +321,80 @@ mod tests {
             .expect("PNG kodieren");
         std::fs::write(&path, &png).expect("Datei schreiben");
 
-        let thumb = decode_thumbnail(&path).expect("Dekodieren trotz falscher Endung");
+        let thumb = decode_thumbnail(&path, None).expect("Dekodieren trotz falscher Endung");
         // `thumbnail(256, 256)` skaliert kleine Bilder hoch; entscheidend ist,
         // dass überhaupt dekodiert wurde und das Seitenverhaeltnis stimmt.
         assert!(thumb.width > 0 && thumb.height > 0);
         assert_eq!(thumb.width * 6, thumb.height * 8);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn persistent_cache_is_reused_by_a_new_loader() {
+        let dir = std::env::temp_dir().join(format!("fotobuch-thumb-{}-disk", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("Temp-Verzeichnis anlegbar");
+        let path = dir.join("quelle.png");
+        let cache_dir = dir.join("cache");
+        let mut png = Vec::new();
+        image::DynamicImage::ImageRgba8(image::RgbaImage::new(8, 6))
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .expect("PNG kodieren");
+        std::fs::write(&path, &png).expect("Testbild schreiben");
+        let modified = std::fs::metadata(&path)
+            .expect("Metadaten lesbar")
+            .modified()
+            .expect("Änderungszeit lesbar");
+
+        let mut first = ThumbLoader::with_cache_dir(Some(cache_dir.clone()));
+        first.request(PhotoId::from_literal("first"), path.clone());
+        let got = collect(&mut first, 1);
+        assert_eq!(got.len(), 1);
+        assert!(got[0].data.is_ok());
+        assert!(load_cached_thumbnail(&path, &cache_dir).is_some());
+
+        // Die Quelle bleibt für den Cache-Schlüssel unverändert, ist aber
+        // absichtlich nicht mehr dekodierbar. Ein zweiter Loader muss deshalb
+        // zwingend aus dem persistenten Cache bedient werden.
+        std::fs::write(&path, vec![0_u8; png.len()]).expect("Testbild überschreiben");
+        let file = std::fs::OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .expect("Testbild öffnen");
+        file.set_times(std::fs::FileTimes::new().set_modified(modified))
+            .expect("Änderungszeit zurücksetzen");
+        drop(file);
+
+        let mut second = ThumbLoader::with_cache_dir(Some(cache_dir));
+        second.request(PhotoId::from_literal("second"), path);
+        let got = collect(&mut second, 1);
+        assert_eq!(got.len(), 1);
+        assert!(
+            got[0].data.is_ok(),
+            "Cache-Treffer trotz defekter Originaldatei"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn corrupt_persistent_cache_falls_back_to_decoding() {
+        let dir =
+            std::env::temp_dir().join(format!("fotobuch-thumb-{}-corrupt", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("Temp-Verzeichnis anlegbar");
+        let path = dir.join("quelle.png");
+        let cache_dir = dir.join("cache");
+        let mut png = Vec::new();
+        image::DynamicImage::ImageRgba8(image::RgbaImage::new(8, 6))
+            .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+            .expect("PNG kodieren");
+        std::fs::write(&path, &png).expect("Testbild schreiben");
+        std::fs::create_dir_all(&cache_dir).expect("Cache-Verzeichnis anlegen");
+        let cache_path = thumbnail_cache_path(&path, &cache_dir).expect("Cache-Pfad");
+        std::fs::write(cache_path, b"defekt").expect("Defekten Cache schreiben");
+
+        let thumb = decode_thumbnail(&path, Some(&cache_dir)).expect("Original bleibt dekodierbar");
+        assert!(thumb.width > 0 && thumb.height > 0);
         let _ = std::fs::remove_dir_all(&dir);
     }
 

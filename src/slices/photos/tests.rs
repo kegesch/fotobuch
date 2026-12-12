@@ -162,3 +162,131 @@ fn source_photos_excludes_used_entries_and_accepts_source_dates() {
     assert_eq!(source[0].path, source_path);
     assert_eq!(source[0].captured_on.as_deref(), Some("2026-12-09"));
 }
+
+fn write_test_png(path: &std::path::Path) {
+    let image = image::RgbImage::from_pixel(4, 3, image::Rgb([120, 140, 160]));
+    image.save(path).expect("Test-PNG schreibbar");
+}
+
+#[test]
+fn quick_insert_appends_to_end_of_last_section() {
+    let dir = std::env::temp_dir().join(format!("fotobuch-quick-insert-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("Temp-Verzeichnis anlegbar");
+    let first_new = dir.join("neu-1.png");
+    let second_new = dir.join("neu-2.png");
+    write_test_png(&first_new);
+    write_test_png(&second_new);
+
+    let mut state = state_with_section();
+    state.book.sections.push(Section {
+        id: SectionId::from_literal("s2"),
+        name: "Letzte".to_owned(),
+        pages: 2,
+        photos: vec![crate::kernel::model::Photo {
+            id: crate::kernel::model::PhotoId::from_literal("existing"),
+            path: dir.join("alt.png"),
+            px: (10, 10),
+            exif_rot: 0,
+            weight: crate::kernel::model::Weight::Medium,
+            span: false,
+            crop_center: CropCenter::default(),
+            manual_frame: None,
+        }],
+    });
+
+    let mut events = VecDeque::new();
+    let mut ui = UiState::default();
+
+    for path in [&first_new, &second_new] {
+        use_case::quick_insert_into_last_section(&state, &mut events, path.clone());
+        let event = events
+            .pop_front()
+            .expect("quick_insert muss PhotosAdd erzeugen");
+        assert!(matches!(event, Event::PhotosAdd(ref id, _) if id.as_str() == "s2"));
+        use_case::handle(&event, &mut state, &mut events, &mut ui);
+        events.clear();
+    }
+
+    assert!(state.book.sections[0].photos.is_empty());
+    let paths: Vec<&std::path::Path> = state.book.sections[1]
+        .photos
+        .iter()
+        .map(|photo| photo.path.as_path())
+        .collect();
+    assert_eq!(
+        paths,
+        vec![
+            dir.join("alt.png").as_path(),
+            first_new.as_path(),
+            second_new.as_path(),
+        ]
+    );
+
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn quick_insert_without_section_reports_error() {
+    let state = AppState::default();
+    let mut events = VecDeque::new();
+    use_case::quick_insert_into_last_section(&state, &mut events, PathBuf::from("a.jpg"));
+    assert_eq!(events.len(), 1);
+    assert!(matches!(events.pop_front(), Some(Event::Error(_))));
+}
+
+#[test]
+fn quick_insert_notifies_when_photo_already_in_last_section() {
+    let mut state = state_with_section();
+    let path = PathBuf::from("C:/Bilder/schon-da.jpg");
+    state.book.sections[0]
+        .photos
+        .push(crate::kernel::model::Photo {
+            id: crate::kernel::model::PhotoId::from_literal("p1"),
+            path: path.clone(),
+            px: (10, 10),
+            exif_rot: 0,
+            weight: crate::kernel::model::Weight::Medium,
+            span: false,
+            crop_center: CropCenter::default(),
+            manual_frame: None,
+        });
+
+    let mut events = VecDeque::new();
+    use_case::quick_insert_into_last_section(&state, &mut events, path);
+    assert_eq!(events.len(), 1);
+    assert!(matches!(events.pop_front(), Some(Event::Notify(_))));
+}
+
+#[test]
+fn quick_insert_allows_photo_used_only_in_earlier_section() {
+    let mut state = state_with_section();
+    let path = PathBuf::from("C:/Bilder/frueher.jpg");
+    state.book.sections[0]
+        .photos
+        .push(crate::kernel::model::Photo {
+            id: crate::kernel::model::PhotoId::from_literal("p1"),
+            path: path.clone(),
+            px: (10, 10),
+            exif_rot: 0,
+            weight: crate::kernel::model::Weight::Medium,
+            span: false,
+            crop_center: CropCenter::default(),
+            manual_frame: None,
+        });
+    state.book.sections.push(Section {
+        id: SectionId::from_literal("s2"),
+        name: "Letzte".to_owned(),
+        pages: 1,
+        photos: Vec::new(),
+    });
+
+    let mut events = VecDeque::new();
+    use_case::quick_insert_into_last_section(&state, &mut events, path.clone());
+    match events.pop_front() {
+        Some(Event::PhotosAdd(section_id, paths)) => {
+            assert_eq!(section_id.as_str(), "s2");
+            assert_eq!(paths, vec![path]);
+        }
+        other => panic!("Unerwartetes Event: {other:?}"),
+    }
+}

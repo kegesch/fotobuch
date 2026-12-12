@@ -2,7 +2,8 @@
 //!
 //! Ein Ordner wird geöffnet, alle Bilddateien erscheinen als Vorschau-Raster.
 //! Jede Kachel ist eine Drag-Quelle (`PathBuf`-Payload) für die Sektionen in
-//! der Hauptfläche; bereits zugeordnete Bilder tragen ein „benutzt"-Abzeichen.
+//! der Hauptfläche; `Shift + Klick` fügt ein Bild direkt ganz hinten in die
+//! letzte Sektion ein. Bereits zugeordnete Bilder tragen ein „benutzt"-Abzeichen.
 //! Absichtlich **keine** Sektions-, Gewichts-, Settings- oder Export-Widgets hier
 //! (AGENTS.md §3, Nutzervorgabe „links nichts anderes").
 //!
@@ -155,6 +156,9 @@ pub fn ui(ui: &mut Ui, state: &AppState, events: &mut VecDeque<Event>, ui_state:
     super::use_case::request_thumbnails(state, ui_state);
     ui_state.ingest_textures(ui.ctx());
 
+    let quick_insert_mode =
+        ui.input(|input| input.modifiers.shift) && !egui::DragAndDrop::has_any_payload(ui.ctx());
+
     ui.heading("Bilder");
     ui.horizontal(|ui| {
         ui.label("Zoom");
@@ -163,6 +167,26 @@ pub fn ui(ui: &mut Ui, state: &AppState, events: &mut VecDeque<Event>, ui_state:
         ui.label(format!("{percent:.0} %"));
     });
     ui.small("Große Vorschau: 1,5 s über einem Bild verweilen.");
+    let quick_insert_hint = if quick_insert_mode {
+        state.book.sections.last().map_or_else(
+            || {
+                egui::RichText::new("Shift + Klick: noch keine Sektion vorhanden")
+                    .small()
+                    .color(Color32::from_rgb(230, 130, 90))
+            },
+            |last| {
+                egui::RichText::new(format!(
+                    "Shift + Klick aktiv → ans Ende von „{}“",
+                    last.name
+                ))
+                .small()
+                .color(Color32::from_rgb(110, 190, 255))
+            },
+        )
+    } else {
+        egui::RichText::new("Shift + Klick: Bild hinten in die letzte Sektion einfügen.").small()
+    };
+    ui.add(egui::Label::new(quick_insert_hint).truncate());
     if ui.button("Ordner öffnen…").clicked() {
         if let Some(folder) = rfd::FileDialog::new().pick_folder() {
             match super::use_case::open_folder(ui_state, state, &folder) {
@@ -183,7 +207,9 @@ pub fn ui(ui: &mut Ui, state: &AppState, events: &mut VecDeque<Event>, ui_state:
     if ui_state.library.is_empty() {
         ui_state.clear_hover();
         ui.label("Noch kein Ordner geöffnet.");
-        ui.label("„Ordner öffnen…“, dann Bilder per Drag & Drop auf eine Sektion ziehen.");
+        ui.label(
+            "„Ordner öffnen…“, dann Bilder per Drag & Drop oder Shift + Klick auf eine Sektion einfügen.",
+        );
         return;
     }
 
@@ -206,11 +232,41 @@ pub fn ui(ui: &mut Ui, state: &AppState, events: &mut VecDeque<Event>, ui_state:
                     let path = entry.path.clone();
                     let id = entry.id.clone();
                     let texture = ui_state.textures.get(&id).cloned();
-                    let response = ui
-                        .dnd_drag_source(Id::new(("library", id.as_str())), path.clone(), |ui| {
+                    let drag_id = Id::new(("library", id.as_str()));
+                    let response = if quick_insert_mode {
+                        let rect =
                             draw_cell(ui, &path, texture.as_ref(), is_used, ui_state.cell_size);
-                        })
-                        .response;
+                        let response = ui
+                            .interact(rect, drag_id, egui::Sense::click())
+                            .on_hover_cursor(egui::CursorIcon::PointingHand);
+                        if response.hovered() {
+                            ui.painter().rect_stroke(
+                                rect,
+                                4.0,
+                                egui::Stroke::new(2.0, Color32::from_rgb(90, 175, 255)),
+                                egui::StrokeKind::Inside,
+                            );
+                        }
+                        if response.clicked() {
+                            super::use_case::quick_insert_into_last_section(state, events, path);
+                        }
+                        response
+                    } else {
+                        let response = ui
+                            .dnd_drag_source(drag_id, path.clone(), |ui| {
+                                draw_cell(ui, &path, texture.as_ref(), is_used, ui_state.cell_size);
+                            })
+                            .response;
+                        // Klick-Sense dauerhaft am selben `drag_id` anmelden, damit ein
+                        // Shift + Klick bereits im allerersten Frame nach dem Drücken
+                        // von Shift funktioniert (egui nutzt für Hit-Tests die
+                        // WidgetRects des vorherigen Frames).
+                        if ui.ctx().is_being_dragged(drag_id) {
+                            response
+                        } else {
+                            ui.interact(response.rect, drag_id, egui::Sense::click()) | response
+                        }
+                    };
                     // Die äußere Response deckt den künstlichen Drag-Sense über
                     // der Kachel ab; die innere Response verliert daran den Hover.
                     if response.hovered() && !ui.input(|input| input.pointer.any_down()) {
@@ -244,7 +300,7 @@ fn draw_cell(
     texture: Option<&egui::TextureHandle>,
     used: bool,
     cell_size: f32,
-) {
+) -> Rect {
     let (rect, _) = ui.allocate_exact_size(Vec2::splat(cell_size), egui::Sense::hover());
 
     let painter = ui.painter();
@@ -302,6 +358,7 @@ fn draw_cell(
             Color32::WHITE,
         );
     }
+    rect
 }
 
 /// Aktualisiert die Hover-Verzögerung und zeigt die Großvorschau erst nach
@@ -419,5 +476,183 @@ mod tests {
 
         state.clear_hover();
         assert!(!state.hover_ready(&second, 13.0));
+    }
+
+    fn run_photos_frame(
+        ctx: &egui::Context,
+        input: egui::RawInput,
+        state: &AppState,
+        events: &mut VecDeque<Event>,
+        ui_state: &mut UiState,
+    ) {
+        let _ = ctx.run(input, |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                super::ui(ui, state, events, ui_state);
+            });
+        });
+    }
+
+    fn click_at(
+        ctx: &egui::Context,
+        pos: Pos2,
+        modifiers: egui::Modifiers,
+        state: &AppState,
+        events: &mut VecDeque<Event>,
+        ui_state: &mut UiState,
+    ) {
+        let screen = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 600.0)));
+        run_photos_frame(
+            ctx,
+            egui::RawInput {
+                screen_rect: screen,
+                modifiers,
+                events: vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: true,
+                        modifiers,
+                    },
+                ],
+                ..Default::default()
+            },
+            state,
+            events,
+            ui_state,
+        );
+        run_photos_frame(
+            ctx,
+            egui::RawInput {
+                screen_rect: screen,
+                modifiers,
+                events: vec![
+                    egui::Event::PointerMoved(pos),
+                    egui::Event::PointerButton {
+                        pos,
+                        button: egui::PointerButton::Primary,
+                        pressed: false,
+                        modifiers,
+                    },
+                ],
+                ..Default::default()
+            },
+            state,
+            events,
+            ui_state,
+        );
+    }
+
+    #[test]
+    fn shift_click_inserts_into_last_section_and_plain_click_does_not() {
+        let mut state = AppState::default();
+        state.book.sections.push(crate::kernel::model::Section::new(
+            crate::kernel::model::SectionId::from_literal("s1"),
+            "Erste".to_owned(),
+        ));
+        state.book.sections.push(crate::kernel::model::Section::new(
+            crate::kernel::model::SectionId::from_literal("s2"),
+            "Letzte".to_owned(),
+        ));
+
+        let path = PathBuf::from("C:/Bilder/neu.jpg");
+        let mut ui_state = UiState::default();
+        ui_state.library.push(LibraryEntry {
+            id: PhotoId::from_literal("lib1"),
+            path: path.clone(),
+            captured_on: None,
+            capture_date_loaded: true,
+            in_source: true,
+        });
+
+        let ctx = egui::Context::default();
+        let mut events = VecDeque::new();
+        let screen = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 600.0)));
+
+        // Erster Frame zum Messen der Kachel-Position.
+        run_photos_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: screen,
+                ..Default::default()
+            },
+            &state,
+            &mut events,
+            &mut ui_state,
+        );
+        let tile_rect = ctx
+            .read_response(Id::new(("library", "lib1")))
+            .expect("Kachel wurde gerendert")
+            .rect;
+
+        // Normaler Klick ohne Shift darf nichts einfügen.
+        click_at(
+            &ctx,
+            tile_rect.center(),
+            egui::Modifiers::NONE,
+            &state,
+            &mut events,
+            &mut ui_state,
+        );
+        assert!(events.is_empty());
+
+        // Shift + Klick fügt hinten in die letzte Sektion ein.
+        click_at(
+            &ctx,
+            tile_rect.center(),
+            egui::Modifiers::SHIFT,
+            &state,
+            &mut events,
+            &mut ui_state,
+        );
+        assert_eq!(events.len(), 1);
+        match events.pop_front() {
+            Some(Event::PhotosAdd(section_id, paths)) => {
+                assert_eq!(section_id.as_str(), "s2");
+                assert_eq!(paths, vec![path]);
+            }
+            other => panic!("Unerwartetes Event: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn shift_click_without_sections_emits_error() {
+        let state = AppState::default();
+        let mut ui_state = UiState::default();
+        ui_state.library.push(LibraryEntry {
+            id: PhotoId::from_literal("lib1"),
+            path: PathBuf::from("C:/Bilder/neu.jpg"),
+            captured_on: None,
+            capture_date_loaded: true,
+            in_source: true,
+        });
+
+        let ctx = egui::Context::default();
+        let mut events = VecDeque::new();
+        let screen = Some(Rect::from_min_size(Pos2::ZERO, Vec2::new(400.0, 600.0)));
+        run_photos_frame(
+            &ctx,
+            egui::RawInput {
+                screen_rect: screen,
+                ..Default::default()
+            },
+            &state,
+            &mut events,
+            &mut ui_state,
+        );
+        let tile_rect = ctx
+            .read_response(Id::new(("library", "lib1")))
+            .expect("Kachel wurde gerendert")
+            .rect;
+
+        click_at(
+            &ctx,
+            tile_rect.center(),
+            egui::Modifiers::SHIFT,
+            &state,
+            &mut events,
+            &mut ui_state,
+        );
+        assert!(matches!(events.pop_front(), Some(Event::Error(_))));
     }
 }

@@ -104,6 +104,33 @@ pub fn handle(
     }
 }
 
+/// Fügt ein einzelnes Bild aus der Ablage per Schnelleinfügen (`Shift + Klick`)
+/// ganz hinten in die letzte Sektion ein.
+///
+/// Sendet `Event::PhotosAdd`, damit `main.rs` bei Immich-Bildern zuerst das
+/// Finalbild nachlädt und Dedupe, Undo sowie Layout identisch zum Drag & Drop
+/// ablaufen.
+pub fn quick_insert_into_last_section(
+    state: &AppState,
+    events: &mut VecDeque<Event>,
+    path: PathBuf,
+) {
+    let Some(last) = state.book.sections.last() else {
+        events.push_back(Event::Error(
+            "Keine Sektion vorhanden — zuerst eine Sektion anlegen".to_owned(),
+        ));
+        return;
+    };
+    if last.photos.iter().any(|photo| photo.path == path) {
+        events.push_back(Event::Notify(format!(
+            "Bild ist bereits in „{}“",
+            last.name
+        )));
+        return;
+    }
+    events.push_back(Event::PhotosAdd(last.id.clone(), vec![path]));
+}
+
 /// Erzeugt ein vollständiges `Photo` aus einer Datei.
 ///
 /// Wird vom normalen Import und vom Auto-Modus benutzt, damit Maße, EXIF und

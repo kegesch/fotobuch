@@ -299,8 +299,12 @@ Erzeugt eine `.mcfx` aus einem Fixture-Buch, liest sie mit `rusqlite` zurück un
 | 8 | Reihenfolge der `page`-Elemente + `pagenr`-Sequenz | SPEC-06/07/08 |
 | 9 | Koordinaten ≥ 0, ≤ Spread-Grenzen; `rotation="0"`; `zposition` monoton | SPEC-11 |
 | 10 | Jeder `safecontainer:/…`-Verweis → existierende BLOB-Zeile → gültiges JPEG/PNG | SPEC-12 |
-| 11 | `cutout.scale > 0`, keine `NaN`/`Inf`, `width`/`height` > 0, `left`/`top` ≥ 0 (Crop-Viewport innerhalb des Bildes) | SPEC-11/19 |
+| 11 | `cutout.scale > 0`, keine `NaN`/`Inf`, `left`/`top` finite (signierte 0,1-mm-Offsets; Crop-Viewport bleibt nicht-destruktiv) | SPEC-11/19 |
 | 12 | `data.mcf` Snapshot == `validation/fixtures/minimal.data.mcf.xml` | — |
+
+**Erste Buchseite (SPEC-23):** Checks 8–11 gelten für die normalen Seiten **und** das
+öffnende `emptypage pagenr="0"`, das die Areas der ersten Buchseite trägt. Der
+`normalpage pagenr="1"` bleibt leer.
 
 **Streifen (M4):** Ein `SpanPlacement` wird als zusätzliche `<area>` auf den
 **geraden Carrier** des Spreads gelegt (SPEC-08), in Spread-Koordinaten ohne

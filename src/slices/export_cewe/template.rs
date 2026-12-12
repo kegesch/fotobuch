@@ -53,7 +53,9 @@ impl Template {
             [],
             |row| row.get(0),
         )?;
-        let root = Element::parse(data_mcf.as_slice())?;
+        // SPEC-13: dm legt hinter das XML ein 4-MiB-Padding aus 0xFB-/0x00-
+        // Bytes. Das ist Container-Padding, kein XML-Inhalt.
+        let root = Element::parse(xml_payload(&data_mcf))?;
         Ok(Self {
             path: path.to_path_buf(),
             data_mcf,
@@ -91,27 +93,31 @@ impl Template {
         fields
     }
 
-    /// `bundlesize` eines Seitentyps in 0,1-mm-Einheiten (SPEC-09).
+    /// `bundlesize` eines Seitentyps in 0,1-mm-Einheiten (SPEC-09/20).
     #[must_use]
-    pub fn bundlesize(&self, areatype: &str) -> Option<(f64, f64)> {
-        let page = child_elements(&self.root).into_iter().find(|element| {
-            element
-                .attributes
-                .get("areatype")
-                .is_some_and(|value| value == areatype)
-        })?;
+    pub fn bundlesize(&self, kind: &str) -> Option<(f64, f64)> {
+        let page = child_elements(&self.root)
+            .into_iter()
+            .find(|element| page_type(element).is_some_and(|value| value == kind))?;
         let size = page.get_child("bundlesize")?;
         let width = size.attributes.get("width")?.parse::<f64>().ok()?;
         let height = size.attributes.get("height")?.parse::<f64>().ok()?;
         Some((width, height))
     }
 
-    /// Halbe Spread-Breite in mm (aus dem Template abgeleitet, nie hartcodiert).
+    /// Halbe innere Spread-Breite in mm (SPEC-21: normalpage, nicht fullcover).
     pub fn spread_half_width_mm(&self) -> Result<f64, TemplateError> {
         let (width, _) = self
-            .bundlesize("fullcover")
-            .ok_or_else(|| TemplateError::Incomplete("fullcover bundlesize".to_owned()))?;
-        Ok(width / 2.0 / 10.0)
+            .normalpage_size_mm()
+            .ok_or_else(|| TemplateError::Incomplete("normalpage bundlesize".to_owned()))?;
+        Ok(width)
+    }
+
+    /// Maße eines Einzelblatts in mm aus dem `normalpage`-Bundle (SPEC-21).
+    #[must_use]
+    pub fn normalpage_size_mm(&self) -> Option<(f64, f64)> {
+        let (width, height) = self.bundlesize("normalpage")?;
+        Some((width / 2.0 / 10.0, height / 10.0))
     }
 
     /// Gültige Seitenzahlen laut Template-Katalog (SPEC-10): Baseline + 4er-Schritte.
@@ -126,16 +132,23 @@ impl Template {
         normalpages.clamp(2, 202)
     }
 
-    /// Erster `normalpage`-Knoten als Prototyp für das Klonen.
+    /// Erster `normalpage`-Knoten als Prototyp für das Klonen (SPEC-20).
     #[must_use]
     pub fn normalpage_prototype(&self) -> Option<&Element> {
-        child_elements(&self.root).into_iter().find(|element| {
-            element
-                .attributes
-                .get("areatype")
-                .is_some_and(|value| value == "normalpage")
-        })
+        child_elements(&self.root)
+            .into_iter()
+            .find(|element| page_type(element) == Some("normalpage"))
     }
+}
+
+/// Entfernt ausschließlich das dokumentierte CEWE-Padding am XML-Ende.
+/// Alle anderen Bytes bleiben unverändert, damit defektes XML weiterhin als
+/// Parsefehler meldet statt stillschweigend abgeschnitten zu werden.
+pub(super) fn xml_payload(data: &[u8]) -> &[u8] {
+    let Some(end) = data.iter().rposition(|byte| *byte != 0x00 && *byte != 0xFB) else {
+        return &[];
+    };
+    &data[..=end]
 }
 
 /// Alle direkten Kindelemente des Root-Knotens.
@@ -145,6 +158,16 @@ pub fn child_elements(root: &Element) -> Vec<&Element> {
         .iter()
         .filter_map(xmltree::XMLNode::as_element)
         .collect()
+}
+
+/// Seitentyp laut SPEC-20: dm 8.1.3 nutzt `type`, ältere/synthetische
+/// Templates `areatype`. Areas behalten unverändert `areatype="imagearea"`.
+#[must_use]
+pub fn page_type(page: &Element) -> Option<&str> {
+    page.attributes
+        .get("type")
+        .or_else(|| page.attributes.get("areatype"))
+        .map(String::as_str)
 }
 
 /// Rundet eine Seitezahl auf den nächsten gültigen Katalogwert (SPEC-10).

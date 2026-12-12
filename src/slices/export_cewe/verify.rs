@@ -8,7 +8,7 @@ use xmltree::Element;
 
 use super::{
     page_mapper::is_jpeg_or_png,
-    template::{child_elements, Template},
+    template::{child_elements, page_type, xml_payload, Template},
 };
 
 /// Ergebnis der Verifikation: jede Prüfung mit STATUS und Detail.
@@ -90,7 +90,8 @@ pub fn verify(export_path: &Path, template_path: Option<&Path>) -> Result<Verify
         format!("{} Bytes", folderid.map_or(0, |value| value.len())),
     ));
 
-    let root = Element::parse(data_mcf.as_slice()).map_err(|error| error.to_string())?;
+    // SPEC-13: dm-Vorlagen können hinter dem XML mit 0xFB/0x00 gepaddet sein.
+    let root = Element::parse(xml_payload(&data_mcf)).map_err(|error| error.to_string())?;
     checks.push((
         "data.mcf Root".to_owned(),
         root.name == "fotobook",
@@ -117,8 +118,18 @@ pub fn verify(export_path: &Path, template_path: Option<&Path>) -> Result<Verify
     let normalpages: Vec<&Element> = pages
         .iter()
         .copied()
-        .filter(|page| attribute(page, "areatype").as_deref() == Some("normalpage"))
+        .filter(|page| page_type(page) == Some("normalpage"))
         .collect();
+    // SPEC-23: Die erste Buchseite liegt im öffnenden emptypage und wird von
+    // denselben Geometrie-/BLOB-/Cutout-Checks wie die normalpages geprüft.
+    let mut content_pages = normalpages.clone();
+    if let Some(opening) = pages
+        .iter()
+        .copied()
+        .find(|page| page_type(page) == Some("emptypage"))
+    {
+        content_pages.insert(0, opening);
+    }
 
     let mut bundles_ok = true;
     for page in &pages {
@@ -194,7 +205,7 @@ pub fn verify(export_path: &Path, template_path: Option<&Path>) -> Result<Verify
         }
     }
 
-    for page in &normalpages {
+    for page in &content_pages {
         let size = page.get_child("bundlesize");
         let spread_w = size
             .and_then(|node| attribute(node, "width"))
@@ -205,10 +216,9 @@ pub fn verify(export_path: &Path, template_path: Option<&Path>) -> Result<Verify
             .and_then(|text| text.parse::<f64>().ok())
             .unwrap_or(0.0);
         let mut last_z: Option<usize> = None;
-        let content = page.get_child("content");
-        let areas: Vec<&Element> = content
+        // SPEC-22: Areas sind direkte Kinder der Seite.
+        let areas: Vec<&Element> = child_elements(page)
             .into_iter()
-            .flat_map(|node| child_elements(node))
             .filter(|element| element.name == "area")
             .collect();
         for area in areas {
@@ -271,30 +281,17 @@ pub fn verify(export_path: &Path, template_path: Option<&Path>) -> Result<Verify
                 .and_then(|node| attribute(node, "scale"))
                 .and_then(|text| text.parse::<f64>().ok())
                 .unwrap_or(f64::NAN);
-            let cut_w = cutout
-                .and_then(|node| attribute(node, "width"))
-                .and_then(|text| text.parse::<f64>().ok())
-                .unwrap_or(0.0);
-            let cut_h = cutout
-                .and_then(|node| attribute(node, "height"))
-                .and_then(|text| text.parse::<f64>().ok())
-                .unwrap_or(0.0);
             let cut_left = cutout
                 .and_then(|node| attribute(node, "left"))
                 .and_then(|text| text.parse::<f64>().ok())
-                .unwrap_or(-1.0);
+                .unwrap_or(f64::NAN);
             let cut_top = cutout
                 .and_then(|node| attribute(node, "top"))
                 .and_then(|text| text.parse::<f64>().ok())
-                .unwrap_or(-1.0);
-            // SPEC-11/19: gültiger, nicht-destruktiver Crop-Viewport.
-            if !scale.is_finite()
-                || scale <= 0.0
-                || cut_w <= 0.0
-                || cut_h <= 0.0
-                || cut_left < 0.0
-                || cut_top < 0.0
-            {
+                .unwrap_or(f64::NAN);
+            // SPEC-11/19: scale ist 0,1 mm/pro Pixel; left/top sind signierte
+            // 0,1-mm-Offsets und dürfen negativ sein.
+            if !scale.is_finite() || scale <= 0.0 || !cut_left.is_finite() || !cut_top.is_finite() {
                 cutout_ok = false;
             }
         }
@@ -317,7 +314,7 @@ pub fn verify(export_path: &Path, template_path: Option<&Path>) -> Result<Verify
     checks.push((
         "cutout.scale".to_owned(),
         cutout_ok,
-        "> 0, finite, Crop ≥ 0".to_owned(),
+        "> 0, finite, Offsets finite".to_owned(),
     ));
 
     Ok(VerifyReport { checks })

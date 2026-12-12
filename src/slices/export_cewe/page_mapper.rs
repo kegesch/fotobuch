@@ -67,7 +67,8 @@ pub fn map(book: &Book, plan: &LayoutPlan, template: &Template) -> Result<Mapped
 
     for (index, page) in plan.pages.iter().enumerate() {
         let our_page = u16::try_from(index + 1).unwrap_or(u16::MAX);
-        // SPEC-08: Seite 1 = rechte Hälfte; gerade Seiten = linke Hälfte;
+        // SPEC-08/23: Seite 1 = rechte Hälfte (wird beim Schreiben in den
+        // öffnenden emptypage verschoben); gerade Seiten = linke Hälfte;
         // ungerade Folgeseiten liegen auf dem vorangehenden Carrier; die letzte
         // Seite ist eine einzelne linke Seite.
         let (carrier, x_offset_units) = if our_page == 1 {
@@ -104,13 +105,13 @@ pub fn map(book: &Book, plan: &LayoutPlan, template: &Template) -> Result<Mapped
                     area.photo_id
                 ));
             }
-            // SPEC-11 / SPEC-19: `<cutout left top width height scale>`
-            // beschreibt das sichtbare Teilrechteck des Quellbilds in Pixeln;
-            // `scale` = 0,1 mm pro Cutout-Pixel. Nicht-destruktiver, in dm
-            // verschiebbarer Crop-Viewport: die BLOB-Zeile behält das volle
-            // Bild, nur der Ausschnitt wird gesetzt (docs/MCFX_SPEC.md).
-            // SPEC-19: Nur die Lage des nicht-destruktiven Viewports folgt
-            // dem gewählten Bildmittelpunkt; seine Größe bleibt AR-bestimmt.
+            // SPEC-11 / SPEC-19: `<cutout left top scale>` beschreibt den
+            // sichtbaren Teilbereich; `scale` = 0,1 mm pro Quellpixel. Die
+            // internen Pixelmaße werden beim Schreiben in signierte Offsets
+            // umgerechnet. Nicht-destruktiver Crop-Viewport: die BLOB-Zeile
+            // behält das volle Bild (docs/MCFX_SPEC.md).
+            // SPEC-19: Nur die Lage des Viewports folgt dem gewählten
+            // Bildmittelpunkt; seine Größe bleibt AR-bestimmt.
             let uv = positioned_crop_uv(area.rect_mm, photo.aspect_ratio(), photo.crop_center);
             let cutout_left = crop_pixels(uv.x, px_w);
             let cutout_top = crop_pixels(uv.y, px_h);

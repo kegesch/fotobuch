@@ -1,10 +1,15 @@
-//! Preserve-and-Replace im `data.mcf`-DOM: nur `normalpage`-Knoten und
-//! `articleConfig` werden ersetzt; Cover, Spine, Bundlesize und alle anderen
-//! Knoten bleiben unangetastet (SPEC-05/06/09).
+//! Preserve-and-Replace im `data.mcf`-DOM.
+//!
+//! `normalpage`-Knoten, der öffnende `emptypage` und `articleConfig` werden
+//! ersetzt; Cover, Spine, Bundlesize und alle anderen Knoten bleiben unangetastet
+//! (SPEC-05/06/09/23).
 
 use xmltree::{Element, XMLNode};
 
-use super::page_mapper::{MappedArea, MappedBook};
+use super::{
+    page_mapper::{MappedArea, MappedBook},
+    template::page_type,
+};
 
 /// Ersetzt die `normalpage`-Knoten im DOM durch das gemappte Buch.
 pub fn apply(root: &mut Element, mapped: &MappedBook, prototype: &Element) -> Result<(), String> {
@@ -15,29 +20,48 @@ pub fn apply(root: &mut Element, mapped: &MappedBook, prototype: &Element) -> Re
         .iter()
         .position(|node| {
             node.as_element().is_some_and(|element| {
-                element.name == "page"
-                    && element
-                        .attributes
-                        .get("areatype")
-                        .is_some_and(|value| value == "normalpage")
+                element.name == "page" && page_type(element) == Some("normalpage")
             })
         })
         .ok_or_else(|| "Template hat keinen normalpage-Prototypen".to_owned())?;
 
+    // SPEC-23: Die erste Buchseite gehört in den öffnenden emptypage pagenr=0.
+    // Der erste normalpage bleibt leer; sonst verliert der unabhängige Reader
+    // die ersten beiden Fotos einer ungeraden Seitenzahl.
+    let opening_at = root
+        .children
+        .iter()
+        .position(|node| {
+            node.as_element().is_some_and(|element| {
+                element.name == "page" && page_type(element) == Some("emptypage")
+            })
+        })
+        .ok_or_else(|| "Template hat keinen öffnenden emptypage".to_owned())?;
+    if let Some(first) = mapped.pages.first() {
+        if let Some(opening) = root.children[opening_at].as_mut_element() {
+            opening.children.retain(|node| {
+                node.as_element()
+                    .is_none_or(|element| element.name != "area")
+            });
+            for area in &first.areas {
+                opening.children.push(XMLNode::Element(build_area(area)));
+            }
+        }
+    }
+
     root.children.retain(|node| {
         !node.as_element().is_some_and(|element| {
-            element.name == "page"
-                && element
-                    .attributes
-                    .get("areatype")
-                    .is_some_and(|value| value == "normalpage")
+            element.name == "page" && page_type(element) == Some("normalpage")
         })
     });
 
     let generated: Vec<XMLNode> = mapped
         .pages
         .iter()
-        .map(|page| XMLNode::Element(build_page(prototype, page)))
+        .map(|page| {
+            let areas: &[MappedArea] = if page.pagenr == 1 { &[] } else { &page.areas };
+            XMLNode::Element(build_page(prototype, page, areas))
+        })
         .collect();
     for (offset, node) in generated.into_iter().enumerate() {
         root.children.insert(insert_at + offset, node);
@@ -61,22 +85,24 @@ fn update_article_config(root: &mut Element, mapped: &MappedBook) -> Result<(), 
     Ok(())
 }
 
-fn build_page(prototype: &Element, page: &super::page_mapper::MappedPage) -> Element {
+fn build_page(
+    prototype: &Element,
+    page: &super::page_mapper::MappedPage,
+    areas: &[MappedArea],
+) -> Element {
     let mut result = prototype.clone();
     result
         .attributes
         .insert("pagenr".to_owned(), page.pagenr.to_string());
-    // Alten Prototyp-Content entfernen, neuen einsetzen (Cover/Spine bleiben unberührt).
+    // SPEC-22: Areas sind direkte Kinder von <page>; ein <content>-Wrapper
+    // existiert im dm-Format nicht. Cover/Spine bleiben unberührt.
     result.children.retain(|node| {
         node.as_element()
-            .is_none_or(|element| element.name != "content")
+            .is_none_or(|element| element.name != "area")
     });
-
-    let mut content = Element::new("content");
-    for area in &page.areas {
-        content.children.push(XMLNode::Element(build_area(area)));
+    for area in areas {
+        result.children.push(XMLNode::Element(build_area(area)));
     }
-    result.children.push(XMLNode::Element(content));
     result
 }
 
@@ -113,18 +139,14 @@ fn build_area(area: &MappedArea) -> Element {
     // SPEC-11 / SPEC-19: Teilrechteck des Quellbilds in Pixeln. Nicht-
     // destruktiver Crop-Viewport — die BLOB-Zeile behält das volle Bild,
     // in dm bleibt der Ausschnitt verschiebbar.
-    cutout
-        .attributes
-        .insert("left".to_owned(), area.cutout_left.to_string());
-    cutout
-        .attributes
-        .insert("top".to_owned(), area.cutout_top.to_string());
-    cutout
-        .attributes
-        .insert("width".to_owned(), area.cutout_width.to_string());
-    cutout
-        .attributes
-        .insert("height".to_owned(), area.cutout_height.to_string());
+    // SPEC-19: left/top sind signierte 0,1-mm-Offsets, keine Pixelkoordinaten.
+    // Der Reader startet bei int(0.5 - offset/scale) im Quellbild.
+    insert_number(
+        &mut cutout,
+        "left",
+        -f64::from(area.cutout_left) * area.scale,
+    );
+    insert_number(&mut cutout, "top", -f64::from(area.cutout_top) * area.scale);
     insert_number(&mut cutout, "scale", area.scale);
     image.children.push(XMLNode::Element(cutout));
     element.children.push(XMLNode::Element(image));

@@ -15,11 +15,6 @@ pub fn handle(event: &Event, state: &mut AppState, events: &mut VecDeque<Event>)
             }
             true
         }
-        Event::TemplateChanged(path) => {
-            state.book.template = Some(path.clone());
-            state.touch();
-            true
-        }
         _ => false,
     }
 }

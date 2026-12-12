@@ -12,162 +12,134 @@
   </page>
   <page areatype="emptypage" id="empty-0" pagenr="0">
     <bundlesize height="2900" width="4200" />
+    <area areatype="imagearea" id="area-img-foto1.png">
+      <position height="1780.000000" left="2320.000000" rotation="0" top="100.000000" width="1780.000000" zposition="0" />
+      <image filename="safecontainer:/img-foto1.png">
+        <cutout left="-296.666667" scale="7.416667" top="-0.000000" />
+      </image>
+    </area>
   </page>
   <page areatype="normalpage" id="normal-1" pagenr="1">
     <backgroundcolor value="#FFFFFF" />
     <bundlesize height="2900" width="4200" />
-    <content>
-      <area areatype="imagearea" id="area-img-foto1.png">
-        <position height="1780.000000" left="2320.000000" rotation="0" top="100.000000" width="1780.000000" zposition="0" />
-        <image filename="safecontainer:/img-foto1.png">
-          <cutout height="240" left="40" scale="7.416667" top="0" width="240" />
-        </image>
-      </area>
-    </content>
   </page>
   <page areatype="normalpage" id="normal-1" pagenr="2">
     <backgroundcolor value="#FFFFFF" />
     <bundlesize height="2900" width="4200" />
-    <content>
-      <area areatype="imagearea" id="area-img-foto2.png">
-        <position height="1240.000000" left="100.000000" rotation="0" top="100.000000" width="1780.000000" zposition="0" />
-        <image filename="safecontainer:/img-foto2.png">
-          <cutout height="223" left="0" scale="5.562500" top="9" width="320" />
-        </image>
-      </area>
-      <area areatype="imagearea" id="area-img-foto3.png">
-        <position height="620.000000" left="100.000000" rotation="0" top="1380.000000" width="1120.000000" zposition="1" />
-        <image filename="safecontainer:/img-foto3.png">
-          <cutout height="177" left="0" scale="3.500000" top="31" width="320" />
-        </image>
-      </area>
-      <area areatype="imagearea" id="area-img-foto4.png">
-        <position height="620.000000" left="1260.000000" rotation="0" top="1380.000000" width="620.000000" zposition="2" />
-        <image filename="safecontainer:/img-foto4.png">
-          <cutout height="240" left="40" scale="2.583333" top="0" width="240" />
-        </image>
-      </area>
-    </content>
+    <area areatype="imagearea" id="area-img-foto2.png">
+      <position height="1240.000000" left="100.000000" rotation="0" top="100.000000" width="1780.000000" zposition="0" />
+      <image filename="safecontainer:/img-foto2.png">
+        <cutout left="-0.000000" scale="5.562500" top="-50.062500" />
+      </image>
+    </area>
+    <area areatype="imagearea" id="area-img-foto3.png">
+      <position height="620.000000" left="100.000000" rotation="0" top="1380.000000" width="1120.000000" zposition="1" />
+      <image filename="safecontainer:/img-foto3.png">
+        <cutout left="-0.000000" scale="3.500000" top="-108.500000" />
+      </image>
+    </area>
+    <area areatype="imagearea" id="area-img-foto4.png">
+      <position height="620.000000" left="1260.000000" rotation="0" top="1380.000000" width="620.000000" zposition="2" />
+      <image filename="safecontainer:/img-foto4.png">
+        <cutout left="-103.333333" scale="2.583333" top="-0.000000" />
+      </image>
+    </area>
   </page>
   <page areatype="normalpage" id="normal-1" pagenr="3">
     <backgroundcolor value="#FFFFFF" />
     <bundlesize height="2900" width="4200" />
-    <content />
   </page>
   <page areatype="normalpage" id="normal-1" pagenr="4">
     <backgroundcolor value="#FFFFFF" />
     <bundlesize height="2900" width="4200" />
-    <content />
   </page>
   <page areatype="normalpage" id="normal-1" pagenr="5">
     <backgroundcolor value="#FFFFFF" />
     <bundlesize height="2900" width="4200" />
-    <content />
   </page>
   <page areatype="normalpage" id="normal-1" pagenr="6">
     <backgroundcolor value="#FFFFFF" />
     <bundlesize height="2900" width="4200" />
-    <content />
   </page>
   <page areatype="normalpage" id="normal-1" pagenr="7">
     <backgroundcolor value="#FFFFFF" />
     <bundlesize height="2900" width="4200" />
-    <content />
   </page>
   <page areatype="normalpage" id="normal-1" pagenr="8">
     <backgroundcolor value="#FFFFFF" />
     <bundlesize height="2900" width="4200" />
-    <content />
   </page>
   <page areatype="normalpage" id="normal-1" pagenr="9">
     <backgroundcolor value="#FFFFFF" />
     <bundlesize height="2900" width="4200" />
-    <content />
   </page>
   <page areatype="normalpage" id="normal-1" pagenr="10">
     <backgroundcolor value="#FFFFFF" />
     <bundlesize height="2900" width="4200" />
-    <content />
   </page>
   <page areatype="normalpage" id="normal-1" pagenr="11">
     <backgroundcolor value="#FFFFFF" />
     <bundlesize height="2900" width="4200" />
-    <content />
   </page>
   <page areatype="normalpage" id="normal-1" pagenr="12">
     <backgroundcolor value="#FFFFFF" />
     <bundlesize height="2900" width="4200" />
-    <content />
   </page>
   <page areatype="normalpage" id="normal-1" pagenr="13">
     <backgroundcolor value="#FFFFFF" />
     <bundlesize height="2900" width="4200" />
-    <content />
   </page>
   <page areatype="normalpage" id="normal-1" pagenr="14">
     <backgroundcolor value="#FFFFFF" />
     <bundlesize height="2900" width="4200" />
-    <content />
   </page>
   <page areatype="normalpage" id="normal-1" pagenr="15">
     <backgroundcolor value="#FFFFFF" />
     <bundlesize height="2900" width="4200" />
-    <content />
   </page>
   <page areatype="normalpage" id="normal-1" pagenr="16">
     <backgroundcolor value="#FFFFFF" />
     <bundlesize height="2900" width="4200" />
-    <content />
   </page>
   <page areatype="normalpage" id="normal-1" pagenr="17">
     <backgroundcolor value="#FFFFFF" />
     <bundlesize height="2900" width="4200" />
-    <content />
   </page>
   <page areatype="normalpage" id="normal-1" pagenr="18">
     <backgroundcolor value="#FFFFFF" />
     <bundlesize height="2900" width="4200" />
-    <content />
   </page>
   <page areatype="normalpage" id="normal-1" pagenr="19">
     <backgroundcolor value="#FFFFFF" />
     <bundlesize height="2900" width="4200" />
-    <content />
   </page>
   <page areatype="normalpage" id="normal-1" pagenr="20">
     <backgroundcolor value="#FFFFFF" />
     <bundlesize height="2900" width="4200" />
-    <content />
   </page>
   <page areatype="normalpage" id="normal-1" pagenr="21">
     <backgroundcolor value="#FFFFFF" />
     <bundlesize height="2900" width="4200" />
-    <content />
   </page>
   <page areatype="normalpage" id="normal-1" pagenr="22">
     <backgroundcolor value="#FFFFFF" />
     <bundlesize height="2900" width="4200" />
-    <content />
   </page>
   <page areatype="normalpage" id="normal-1" pagenr="23">
     <backgroundcolor value="#FFFFFF" />
     <bundlesize height="2900" width="4200" />
-    <content />
   </page>
   <page areatype="normalpage" id="normal-1" pagenr="24">
     <backgroundcolor value="#FFFFFF" />
     <bundlesize height="2900" width="4200" />
-    <content />
   </page>
   <page areatype="normalpage" id="normal-1" pagenr="25">
     <backgroundcolor value="#FFFFFF" />
     <bundlesize height="2900" width="4200" />
-    <content />
   </page>
   <page areatype="normalpage" id="normal-1" pagenr="26">
     <backgroundcolor value="#FFFFFF" />
     <bundlesize height="2900" width="4200" />
-    <content />
   </page>
   <page areatype="emptypage" id="empty-27" pagenr="27">
     <bundlesize height="2900" width="4200" />

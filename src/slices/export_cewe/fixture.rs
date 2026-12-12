@@ -143,14 +143,13 @@ fn normal_page(pagenr: u16) -> Element {
     page.children.push(XMLNode::Element(background));
     page.children.push(XMLNode::Element(bundlesize()));
 
-    let mut content = Element::new("content");
+    // SPEC-22: Areas hängen direkt an der Seite, nicht in <content>.
     let mut area = Element::new("area");
     area.attributes
         .insert("areatype".to_owned(), "imagearea".to_owned());
     area.attributes
         .insert("id".to_owned(), "prototype".to_owned());
-    content.children.push(XMLNode::Element(area));
-    page.children.push(XMLNode::Element(content));
+    page.children.push(XMLNode::Element(area));
     page
 }
 

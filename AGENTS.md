@@ -174,6 +174,11 @@ cargo deny check        # falls nicht installiert: explizit als "nicht verfügba
 ```
 (`just check` = dasselbe.) `cargo test` enthält den VSA-Grenzen-Test.
 
+**Commit-Pflicht:** Nach erfolgreicher Validierung werden die zum Task gehörenden
+Änderungen **immer ohne weitere Rückfrage committet**. Bei roten oder nicht
+verfügbaren Pflichtchecks wird nicht committet. Die Commit-Message nennt die exakt
+ausgeführten Validierungs-Kommandos inkl. Exit-Codes.
+
 **Fehlende Toolchain:** Wenn `cargo --version` (oder `python` für das L2-Oracle) fehlschlägt,
 ist L0 **`nicht verfügbar`** und **kein Task darf als Done markiert werden**. Melde das explizit,
 installiere nichts ohne Rückfrage und simuliere niemals ein grünes Ergebnis.

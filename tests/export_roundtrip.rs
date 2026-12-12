@@ -46,6 +46,7 @@ fn fixture_book(dir: &Path) -> Book {
                 },
                 span: false,
                 crop_center: CropCenter::default(),
+                manual_frame: None,
             }
         })
         .collect();

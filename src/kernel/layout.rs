@@ -3,7 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::kernel::model::{CropCenter, PhotoId, SectionId};
+use crate::kernel::model::{CropCenter, PhotoId, SectionId, Settings};
 
 /// Achsenparalleles Rechteck in mm (Domain-Einheit).
 #[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
@@ -46,6 +46,12 @@ impl Rect {
             && other.x < self.right() - eps
             && self.y < other.bottom() - eps
             && other.y < self.bottom() - eps
+    }
+
+    /// Sind alle vier Koordinaten endlich?
+    #[must_use]
+    pub const fn is_finite(self) -> bool {
+        self.x.is_finite() && self.y.is_finite() && self.w.is_finite() && self.h.is_finite()
     }
 
     /// Seitenverhältnis (Breite / Höhe), 1.0 bei degenerierter Höhe.
@@ -109,6 +115,262 @@ pub fn frame_aspect_bounds(source_aspect: f64) -> (f64, f64) {
         a * FRAME_ASPECT_CAP
     };
     (lower, upper)
+}
+
+/// Kante oder Ecke eines Bildrahmens, an der gezogen wird.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ResizeHandle {
+    Left,
+    Right,
+    Top,
+    Bottom,
+    TopLeft,
+    TopRight,
+    BottomLeft,
+    BottomRight,
+}
+
+impl ResizeHandle {
+    /// Bewegt dieser Griff die linke oder rechte Kante?
+    #[must_use]
+    pub const fn moves_horizontally(self) -> bool {
+        matches!(
+            self,
+            Self::Left
+                | Self::Right
+                | Self::TopLeft
+                | Self::TopRight
+                | Self::BottomLeft
+                | Self::BottomRight
+        )
+    }
+
+    /// Bewegt dieser Griff die obere oder untere Kante?
+    #[must_use]
+    pub const fn moves_vertically(self) -> bool {
+        matches!(
+            self,
+            Self::Top
+                | Self::Bottom
+                | Self::TopLeft
+                | Self::TopRight
+                | Self::BottomLeft
+                | Self::BottomRight
+        )
+    }
+
+    /// Ecken halten das aktuelle Rahmen-Seitenverhältnis fest.
+    #[must_use]
+    pub const fn is_corner(self) -> bool {
+        self.moves_horizontally() && self.moves_vertically()
+    }
+
+    /// Bewegt dieser Griff die linke Kante (also den linken Ankerpunkt)?
+    #[must_use]
+    pub const fn moves_left(self) -> bool {
+        matches!(self, Self::Left | Self::TopLeft | Self::BottomLeft)
+    }
+
+    /// Bewegt dieser Griff die obere Kante (also den oberen Ankerpunkt)?
+    #[must_use]
+    pub const fn moves_top(self) -> bool {
+        matches!(self, Self::Top | Self::TopLeft | Self::TopRight)
+    }
+}
+
+/// Sicherheitsabstand der Falz, damit ein Streifen sie strikt kreuzt.
+pub const FOLD_CROSSING_EPS_MM: f64 = 1e-6;
+
+/// Zieht einen Rahmen an einer Kante/Ecke. Alle Koordinaten sind in derselben
+/// Einheit (Domain: mm); `pointer` ist der Zeiger in diesem Koordinatensystem.
+///
+/// Die gegenüberliegende Kante bleibt Anker. Seiten verändern nur eine
+/// Ausdehnung, Ecken skalieren proportional und halten damit den Crop-Ausschnitt
+/// in seiner Form. `frame_aspect_bounds` bleibt hart: extrem flache/hohe Rahmen
+/// und ein Orientierungswechsel sind auch per Drag nicht möglich.
+#[must_use]
+pub fn resize_frame(
+    start: Rect,
+    handle: ResizeHandle,
+    pointer: (f64, f64),
+    bounds: Rect,
+    source_aspect: f64,
+    min_size: f64,
+    fold_x: Option<f64>,
+) -> Rect {
+    if !start.is_finite()
+        || !bounds.is_finite()
+        || !pointer.0.is_finite()
+        || !pointer.1.is_finite()
+        || start.w <= 0.0
+        || start.h <= 0.0
+        || bounds.w <= 0.0
+        || bounds.h <= 0.0
+    {
+        return start;
+    }
+    let min_size = min_size.max(f64::EPSILON).min(bounds.w).min(bounds.h);
+    let (lower_aspect, upper_aspect) = frame_aspect_bounds(source_aspect);
+
+    if handle.is_corner() {
+        let anchor_x = if handle.moves_left() {
+            start.right()
+        } else {
+            start.x
+        };
+        let anchor_y = if handle.moves_top() {
+            start.bottom()
+        } else {
+            start.y
+        };
+        let dx = if handle.moves_left() {
+            anchor_x - pointer.0
+        } else {
+            pointer.0 - anchor_x
+        };
+        let dy = if handle.moves_top() {
+            anchor_y - pointer.1
+        } else {
+            pointer.1 - anchor_y
+        };
+        let sx = dx / start.w;
+        let sy = dy / start.h;
+        let mut scale = if sx.abs() >= sy.abs() { sx } else { sy };
+        let max_w = if handle.moves_left() {
+            anchor_x - bounds.x
+        } else {
+            bounds.right() - anchor_x
+        };
+        let max_h = if handle.moves_top() {
+            anchor_y - bounds.y
+        } else {
+            bounds.bottom() - anchor_y
+        };
+        let mut min_w = min_size;
+        if let Some(fold) = fold_x {
+            min_w = min_w.max(if handle.moves_left() {
+                anchor_x - fold + FOLD_CROSSING_EPS_MM
+            } else {
+                fold - anchor_x + FOLD_CROSSING_EPS_MM
+            });
+        }
+        let min_scale = (min_w / start.w).max(min_size / start.h);
+        let max_scale = (max_w / start.w).min(max_h / start.h);
+        scale = scale.clamp(min_scale.min(max_scale), max_scale);
+        let w = start.w * scale;
+        let h = start.h * scale;
+        let x = if handle.moves_left() {
+            anchor_x - w
+        } else {
+            anchor_x
+        };
+        let y = if handle.moves_top() {
+            anchor_y - h
+        } else {
+            anchor_y
+        };
+        return Rect::new(x, y, w, h);
+    }
+
+    if handle.moves_horizontally() {
+        let h = start.h;
+        let ar_min = lower_aspect * h;
+        let ar_max = upper_aspect * h;
+        if handle.moves_left() {
+            let anchor = start.right();
+            let mut min_w = min_size.max(ar_min);
+            if let Some(fold) = fold_x {
+                min_w = min_w.max(anchor - fold + FOLD_CROSSING_EPS_MM);
+            }
+            let max_w = (anchor - bounds.x).min(ar_max);
+            let w = (anchor - pointer.0).clamp(min_w.min(max_w), max_w);
+            return Rect::new(anchor - w, start.y, w, h);
+        }
+        let anchor = start.x;
+        let mut min_w = min_size.max(ar_min);
+        if let Some(fold) = fold_x {
+            min_w = min_w.max(fold - anchor + FOLD_CROSSING_EPS_MM);
+        }
+        let max_w = (bounds.right() - anchor).min(ar_max);
+        let w = (pointer.0 - anchor).clamp(min_w.min(max_w), max_w);
+        return Rect::new(anchor, start.y, w, h);
+    }
+
+    let w = start.w;
+    let ar_min = w / upper_aspect;
+    let ar_max = w / lower_aspect;
+    if handle.moves_top() {
+        let anchor = start.bottom();
+        let min_h = min_size.max(ar_min);
+        let max_h = (anchor - bounds.y).min(ar_max);
+        let h = (anchor - pointer.1).clamp(min_h.min(max_h), max_h);
+        return Rect::new(start.x, anchor - h, w, h);
+    }
+    let anchor = start.y;
+    let min_h = min_size.max(ar_min);
+    let max_h = (bounds.bottom() - anchor).min(ar_max);
+    let h = (pointer.1 - anchor).clamp(min_h.min(max_h), max_h);
+    Rect::new(start.x, anchor, w, h)
+}
+
+/// Klemmt einen gespeicherten/manuellen Rahmen in die Nutzfläche und die
+/// harten AR-Grenzen.
+///
+/// `None` bedeutet: kein gültiger Rahmen (das Auto-Layout übernimmt). Bei einem
+/// Streifen sorgt `fold_x` dafür, dass die Falz weiterhin innerhalb des Bildes liegt.
+#[must_use]
+pub fn fit_frame(
+    rect: Rect,
+    bounds: Rect,
+    source_aspect: f64,
+    min_size: f64,
+    fold_x: Option<f64>,
+) -> Option<Rect> {
+    if !rect.is_finite()
+        || !bounds.is_finite()
+        || rect.w <= 0.0
+        || rect.h <= 0.0
+        || bounds.w <= 0.0
+        || bounds.h <= 0.0
+    {
+        return None;
+    }
+    let min_size = min_size.max(f64::EPSILON).min(bounds.w).min(bounds.h);
+    let (lower_aspect, upper_aspect) = frame_aspect_bounds(source_aspect);
+    let mut w = rect.w.clamp(min_size, bounds.w);
+    let mut h = rect.h.clamp(min_size, bounds.h);
+    if w / h < lower_aspect {
+        w = (lower_aspect * h).min(bounds.w);
+        h = (w / upper_aspect)
+            .max(min_size)
+            .min((w / lower_aspect).min(bounds.h));
+    } else if w / h > upper_aspect {
+        h = (w / upper_aspect).max(min_size).min(bounds.h);
+        w = (h * lower_aspect)
+            .max(min_size)
+            .min((h * upper_aspect).min(bounds.w));
+    }
+    if w < min_size - f64::EPSILON
+        || h < min_size - f64::EPSILON
+        || w / h < lower_aspect - f64::EPSILON
+        || w / h > upper_aspect + f64::EPSILON
+    {
+        return None;
+    }
+    let mut x = rect.x.clamp(bounds.x, bounds.right() - w);
+    let y = rect.y.clamp(bounds.y, bounds.bottom() - h);
+    if let Some(fold) = fold_x {
+        if !fold.is_finite() || fold <= bounds.x || fold >= bounds.right() {
+            return None;
+        }
+        let min_x = (fold - w + FOLD_CROSSING_EPS_MM).max(bounds.x);
+        let max_x = (fold - FOLD_CROSSING_EPS_MM).min(bounds.right() - w);
+        if min_x > max_x {
+            return None;
+        }
+        x = x.clamp(min_x, max_x);
+    }
+    Some(Rect::new(x, y, w, h))
 }
 
 /// Zentrierter „Cover"-Crop als normiertes UV-Rechteck (0..1, nicht mm).
@@ -190,6 +452,26 @@ pub fn spread_indices(page_count: usize) -> Vec<(Option<usize>, Option<usize>)> 
         index += 2;
     }
     spreads
+}
+
+/// Nutzbares Rechteck eines Einzelblatts (SPEC-08).
+///
+/// `page_index` ist die **globale, 1-basierte** Seitenzahl über alle Sektionen.
+/// Seite 1 ist eine rechte Seite (Falz links), gerade Seiten sind linke Seiten
+/// (Falz rechts). Diese eine Geometrie benutzen Solver, Preview und manuelle
+/// Rahmen-Korrektur.
+#[must_use]
+pub fn usable_rect(settings: &Settings, page_index: u16) -> Rect {
+    let margin = settings.margin_mm.max(0.0);
+    let gutter = settings.gutter_mm.max(0.0);
+    let mut x = margin;
+    let mut width = settings.page_width_mm - 2.0 * margin;
+    if page_index % 2 == 1 {
+        x += gutter;
+    }
+    width -= gutter;
+    let height = settings.page_height_mm - 2.0 * margin;
+    Rect::new(x, margin, width.max(1.0), height.max(1.0))
 }
 
 /// Ein als „über die Seitenmitte spannend" markiertes Foto als Streifen.
@@ -393,5 +675,111 @@ mod tests {
                 (Some(5), None),
             ]
         );
+    }
+
+    #[test]
+    fn side_drag_changes_one_dimension_and_keeps_the_opposite_anchor() {
+        let start = Rect::new(20.0, 30.0, 100.0, 50.0);
+        let bounds = Rect::new(0.0, 0.0, 300.0, 200.0);
+        let resized = resize_frame(
+            start,
+            ResizeHandle::Right,
+            (150.0, 80.0),
+            bounds,
+            2.0,
+            20.0,
+            None,
+        );
+        assert!((resized.x - start.x).abs() < 1e-9);
+        assert!((resized.y - start.y).abs() < 1e-9);
+        assert!((resized.h - start.h).abs() < 1e-9);
+        assert!((resized.w - 130.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn side_drag_obeys_the_hard_aspect_cap() {
+        let start = Rect::new(20.0, 30.0, 100.0, 50.0);
+        let bounds = Rect::new(0.0, 0.0, 300.0, 200.0);
+        let wide = resize_frame(
+            start,
+            ResizeHandle::Right,
+            (1000.0, 30.0),
+            bounds,
+            2.0,
+            20.0,
+            None,
+        );
+        assert!((wide.aspect() - 3.0).abs() < 1e-9);
+        let tall = resize_frame(
+            start,
+            ResizeHandle::Bottom,
+            (20.0, 1000.0),
+            bounds,
+            2.0,
+            20.0,
+            None,
+        );
+        assert!((tall.aspect() - 4.0 / 3.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn corner_drag_scales_proportionally_and_stays_inside_bounds() {
+        let start = Rect::new(20.0, 30.0, 100.0, 50.0);
+        let bounds = Rect::new(0.0, 0.0, 300.0, 200.0);
+        let scaled = resize_frame(
+            start,
+            ResizeHandle::BottomRight,
+            (180.0, 110.0),
+            bounds,
+            2.0,
+            20.0,
+            None,
+        );
+        assert!((scaled.w - 160.0).abs() < 1e-9);
+        assert!((scaled.h - 80.0).abs() < 1e-9);
+        let clamped = resize_frame(
+            start,
+            ResizeHandle::BottomRight,
+            (1000.0, 1000.0),
+            bounds,
+            2.0,
+            20.0,
+            None,
+        );
+        assert!(clamped.right() <= bounds.right() + 1e-9);
+        assert!(clamped.bottom() <= bounds.bottom() + 1e-9);
+        assert!((clamped.aspect() - start.aspect()).abs() < 1e-9);
+    }
+
+    #[test]
+    fn span_handle_never_drags_the_frame_across_the_fold() {
+        let start = Rect::new(150.0, 20.0, 120.0, 60.0);
+        let bounds = Rect::new(10.0, 10.0, 400.0, 180.0);
+        let resized = resize_frame(
+            start,
+            ResizeHandle::Left,
+            (500.0, 50.0),
+            bounds,
+            2.0,
+            20.0,
+            Some(210.0),
+        );
+        assert!(resized.x < 210.0 && resized.right() > 210.0);
+    }
+
+    #[test]
+    fn fit_frame_clamps_oversized_portrait_without_leaving_the_page() {
+        let bounds = Rect::new(10.0, 10.0, 100.0, 100.0);
+        let fitted = fit_frame(
+            Rect::new(-50.0, -50.0, 500.0, 500.0),
+            bounds,
+            0.5,
+            20.0,
+            None,
+        )
+        .expect("portrait frame bleibt auf der Seite");
+        assert!(fitted.x >= bounds.x && fitted.y >= bounds.y);
+        assert!(fitted.right() <= bounds.right() && fitted.bottom() <= bounds.bottom());
+        assert!(fitted.aspect() <= 0.75 + 1e-9);
     }
 }

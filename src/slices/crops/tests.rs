@@ -26,6 +26,7 @@ fn state_with_photo() -> AppState {
             weight: Weight::Medium,
             span: false,
             crop_center: CropCenter::default(),
+            manual_frame: None,
         }],
     });
     state

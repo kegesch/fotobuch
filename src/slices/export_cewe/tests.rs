@@ -39,6 +39,7 @@ fn book_with_pages(dir: &Path, pages: u16) -> Book {
                 weight: Weight::Medium,
                 span: false,
                 crop_center: CropCenter::default(),
+                manual_frame: None,
             }
         })
         .collect();
@@ -104,6 +105,42 @@ fn cutout_is_a_non_destructive_viewport() {
             "scale bildet den Ausschnitt verzerrungsfrei auf die Rahmenbreite ab"
         );
     }
+    fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn manual_frame_geometry_and_crop_reach_the_export_unchanged() {
+    let dir = temp_dir("manual-frame");
+    let template_path = dir.join("template.mcfx");
+    fixture::create_template(&template_path, 6).expect("Template erzeugt");
+    let template = template::Template::load(&template_path).expect("Template lesbar");
+    let mut book = book_with_pages(&dir, 1);
+    let photo = &mut book.sections[0].photos[0];
+    photo.px = (64, 32);
+    photo.manual_frame = Some(crate::kernel::model::ManualFrame {
+        space: crate::kernel::model::FrameSpace::Page,
+        rect_mm: crate::kernel::layout::Rect::new(22.0, 22.0, 120.0, 60.0),
+    });
+    let plan = solver::solve(&book);
+    let mapped = page_mapper::map(&book, &plan, &template).expect("Mapping funktioniert");
+    let area = &mapped.pages[0].areas[0];
+    assert!((area.left - (mapped.spread_width_units / 2.0 + 220.0)).abs() < 1e-6);
+    assert!((area.top - 220.0).abs() < 1e-6);
+    assert!((area.width - 1200.0).abs() < 1e-6);
+    assert!((area.height - 600.0).abs() < 1e-6);
+    assert_eq!(area.cutout_width, 64);
+    assert_eq!(area.cutout_height, 32);
+    let source = fs::read(&book.sections[0].photos[0].path).expect("Quellbild lesbar");
+    let blob = mapped
+        .images
+        .iter()
+        .find(|(name, _)| name == &area.name)
+        .map(|(_, bytes)| bytes)
+        .expect("BLOB vorhanden");
+    assert_eq!(
+        blob, &source,
+        "manueller Rahmen verändert nie die Bilddaten"
+    );
     fs::remove_dir_all(&dir).ok();
 }
 

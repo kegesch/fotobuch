@@ -362,6 +362,7 @@ mod tests {
                 weight: Weight::Medium,
                 span: false,
                 crop_center: CropCenter::default(),
+                manual_frame: None,
             }],
         });
         book

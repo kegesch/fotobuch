@@ -17,8 +17,11 @@ use eframe::egui::{self, Color32, Pos2, Rect as EguiRect, Stroke, Ui, Vec2};
 
 use crate::kernel::{
     events::{Event, ThumbData},
-    layout::{positioned_crop_uv, LayoutPlan, PageLayout, Rect, SpanPlacement},
-    model::{Book, CropCenter, Photo, PhotoId, SectionId, Settings},
+    layout::{
+        positioned_crop_uv, resize_frame, usable_rect, LayoutPlan, PageLayout, Rect, ResizeHandle,
+        SpanPlacement,
+    },
+    model::{Book, CropCenter, FrameSpace, ManualFrame, Photo, PhotoId, SectionId, Settings},
     state::AppState,
 };
 
@@ -32,6 +35,7 @@ pub struct UiState {
     textures: HashMap<PhotoId, egui::TextureHandle>,
     pending: Vec<(PhotoId, ThumbData)>,
     crop_drag: Option<CropDrag>,
+    frame_drag: Option<FrameDrag>,
 }
 
 /// Transienter Zustand eines laufenden Crop-Zugs. Erst beim Loslassen wird
@@ -96,12 +100,101 @@ impl CropDrag {
     }
 }
 
+/// Transienter Zustand eines laufenden Rahmen-Zugs. Wie beim Crop wird erst
+/// beim Loslassen ein Event gesendet; dazwischen zeigt die Preview den Rahmen
+/// bereits in seiner gezogenen Größe.
+#[derive(Debug)]
+struct FrameDrag {
+    section_id: SectionId,
+    photo_id: PhotoId,
+    space: FrameSpace,
+    handle: ResizeHandle,
+    start: Rect,
+    current: Rect,
+    origin_px: Pos2,
+    origin_mm: (f64, f64),
+    mm_per_px: Vec2,
+    bounds_mm: Rect,
+    source_aspect: f64,
+    min_size: f64,
+    fold_x: Option<f64>,
+}
+
+impl FrameDrag {
+    #[allow(clippy::too_many_arguments)]
+    fn new(
+        section_id: SectionId,
+        photo_id: PhotoId,
+        space: FrameSpace,
+        handle: ResizeHandle,
+        pointer: Pos2,
+        rect_mm: Rect,
+        bounds_mm: Rect,
+        bounds_screen: EguiRect,
+        source_aspect: f64,
+        min_size: f64,
+        fold_x: Option<f64>,
+    ) -> Self {
+        let mm_per_px = Vec2::new(
+            as_f32(bounds_mm.w / f64::from(bounds_screen.width().max(f32::EPSILON))),
+            as_f32(bounds_mm.h / f64::from(bounds_screen.height().max(f32::EPSILON))),
+        );
+        let origin_mm = (
+            bounds_mm.x + f64::from((pointer.x - bounds_screen.min.x) * mm_per_px.x),
+            bounds_mm.y + f64::from((pointer.y - bounds_screen.min.y) * mm_per_px.y),
+        );
+        Self {
+            section_id,
+            photo_id,
+            space,
+            handle,
+            start: rect_mm,
+            current: rect_mm,
+            origin_px: pointer,
+            origin_mm,
+            mm_per_px,
+            bounds_mm,
+            source_aspect,
+            min_size,
+            fold_x,
+        }
+    }
+
+    fn rect_at(&self, pointer: Pos2) -> Rect {
+        let pointer_mm = (
+            self.origin_mm.0 + f64::from((pointer.x - self.origin_px.x) * self.mm_per_px.x),
+            self.origin_mm.1 + f64::from((pointer.y - self.origin_px.y) * self.mm_per_px.y),
+        );
+        resize_frame(
+            self.start,
+            self.handle,
+            pointer_mm,
+            self.bounds_mm,
+            self.source_aspect,
+            self.min_size,
+            self.fold_x,
+        )
+    }
+
+    fn targets(&self, section_id: &SectionId, photo_id: &PhotoId) -> bool {
+        &self.section_id == section_id && &self.photo_id == photo_id
+    }
+
+    const fn manual_frame(&self) -> ManualFrame {
+        ManualFrame {
+            space: self.space,
+            rect_mm: self.current,
+        }
+    }
+}
+
 impl std::fmt::Debug for UiState {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("UiState")
             .field("pending", &self.pending.len())
             .field("textures", &self.textures.len())
             .field("crop_drag", &self.crop_drag)
+            .field("frame_drag", &self.frame_drag)
             .finish_non_exhaustive()
     }
 }
@@ -153,6 +246,40 @@ impl UiState {
         }
     }
 
+    /// Aktualisiert den Live-Rahmen und gibt beim Loslassen genau ein
+    /// Frame-Event zurück — auch wenn der Zeiger den Rahmen verlassen hat.
+    fn advance_frame_drag(
+        &mut self,
+        ctx: &egui::Context,
+    ) -> Option<(SectionId, PhotoId, ManualFrame)> {
+        let mut drag = self.frame_drag.take()?;
+        let (pointer, released) =
+            ctx.input(|input| (input.pointer.hover_pos(), input.pointer.any_released()));
+        if let Some(pointer) = pointer {
+            drag.current = drag.rect_at(pointer);
+        }
+        if released {
+            let frame = drag.manual_frame();
+            Some((drag.section_id, drag.photo_id, frame))
+        } else {
+            self.frame_drag = Some(drag);
+            None
+        }
+    }
+
+    fn shown_frame(&self, fallback: Rect, photo_id: &PhotoId) -> Rect {
+        self.frame_drag
+            .as_ref()
+            .filter(|drag| &drag.photo_id == photo_id)
+            .map_or(fallback, |drag| drag.current)
+    }
+
+    fn is_frame_dragging(&self, section_id: &SectionId, photo_id: &PhotoId) -> bool {
+        self.frame_drag
+            .as_ref()
+            .is_some_and(|drag| drag.targets(section_id, photo_id))
+    }
+
     fn shown_center(&self, fallback: CropCenter, photo_id: &PhotoId) -> CropCenter {
         self.crop_drag
             .as_ref()
@@ -169,11 +296,22 @@ impl UiState {
 
 /// Verarbeitet `preview`-Events.
 pub fn handle(event: &Event, ui: &mut UiState) -> bool {
-    if let Event::ThumbnailReady(id, data) = event {
-        ui.receive(id.clone(), data.clone());
-        return true;
+    match event {
+        Event::ThumbnailReady(id, data) => {
+            ui.receive(id.clone(), data.clone());
+            true
+        }
+        Event::ProjectNew
+        | Event::ProjectOpen(_)
+        | Event::BookLoaded(_)
+        | Event::Undo
+        | Event::Redo => {
+            ui.crop_drag = None;
+            ui.frame_drag = None;
+            true
+        }
+        _ => false,
     }
-    false
 }
 
 /// Native Bildausrichtung nach EXIF-Korrektur. Die Buchvorschau zeigt sie
@@ -299,12 +437,23 @@ pub fn page_count(plan: &LayoutPlan) -> usize {
     plan.pages.len()
 }
 
+/// Geometrie für manuelle Rahmen-Griffe auf einem Blatt oder einem Streifen.
+#[derive(Clone, Copy)]
+struct FrameContext {
+    space: FrameSpace,
+    bounds_mm: Rect,
+    bounds_screen: EguiRect,
+    min_size: f64,
+    fold_x: Option<f64>,
+}
+
 /// Interaktionen einer Doppelseite: Auswahl per Klick bzw. ein fertiger
-/// Crop-Zug. Die Composition Root wandelt letzteren in ein Kernel-Event um.
+/// Crop- oder Rahmen-Zug. Die Composition Root wandelt letztere in Kernel-Events um.
 #[derive(Debug, Default)]
 pub struct SpreadInteraction {
     pub clicked: Option<(SectionId, PhotoId)>,
     pub crop_center: Option<(SectionId, PhotoId, CropCenter)>,
+    pub frame: Option<(SectionId, PhotoId, ManualFrame)>,
 }
 
 /// Zeichnet **eine** Doppelseite (zwei Blätter + Falz + optionaler Streifen).
@@ -322,9 +471,14 @@ pub fn draw_spread(
     left: Option<usize>,
     right: Option<usize>,
     page_sections: &[usize],
+    selected: Option<&(SectionId, PhotoId)>,
 ) -> SpreadInteraction {
     ui_state.ingest(ui.ctx());
     let crop_release = ui_state.advance_crop_drag(ui.ctx());
+    let frame_release = ui_state.advance_frame_drag(ui.ctx());
+    if ui_state.frame_drag.is_some() {
+        ui.ctx().request_repaint();
+    }
 
     let settings = &state.book.settings;
     let aspect = (settings.page_width_mm / settings.page_height_mm).max(0.2);
@@ -383,6 +537,7 @@ pub fn draw_spread(
     let previews = photo_previews(&state.book);
     let mut interaction = SpreadInteraction {
         crop_center: crop_release,
+        frame: frame_release,
         ..SpreadInteraction::default()
     };
 
@@ -411,6 +566,7 @@ pub fn draw_spread(
                 spread_index,
                 0,
                 &previews,
+                selected,
             );
             merge_interaction(&mut interaction, hit);
         }
@@ -444,6 +600,7 @@ pub fn draw_spread(
                 spread_index,
                 1,
                 &previews,
+                selected,
             );
             merge_interaction(&mut interaction, hit);
         }
@@ -482,11 +639,26 @@ pub fn draw_spread(
     if let Some(span) = band {
         let sx = f64::from(spread_w) / (2.0 * settings.page_width_mm).max(1.0);
         let sy = f64::from(page_size.y) / settings.page_height_mm.max(1.0);
+        let rect_mm = ui_state.shown_frame(span.rect_mm, &span.photo_id);
         let rect = EguiRect::from_min_size(
-            pages_top + Vec2::new(as_f32(span.rect_mm.x * sx), as_f32(span.rect_mm.y * sy)),
-            Vec2::new(as_f32(span.rect_mm.w * sx), as_f32(span.rect_mm.h * sy)),
+            pages_top + Vec2::new(as_f32(rect_mm.x * sx), as_f32(rect_mm.y * sy)),
+            Vec2::new(as_f32(rect_mm.w * sx), as_f32(rect_mm.h * sy)),
         );
-        draw_band(ui, span, rect, ui_state, &previews);
+        draw_band(ui, span, rect_mm, rect, ui_state, &previews);
+        let margin = settings.margin_mm.max(0.0);
+        let bounds_mm = Rect::new(
+            margin,
+            margin,
+            (2.0 * settings.page_width_mm - 2.0 * margin).max(1.0),
+            (settings.page_height_mm - 2.0 * margin).max(1.0),
+        );
+        let context = FrameContext {
+            space: FrameSpace::Spread,
+            bounds_mm,
+            bounds_screen: EguiRect::from_min_size(pages_top, Vec2::new(spread_w, page_size.y)),
+            min_size: settings.min_slot_mm.max(1.0),
+            fold_x: Some(settings.page_width_mm),
+        };
         let hit = collect_interaction(
             ui,
             ui_state,
@@ -494,8 +666,10 @@ pub fn draw_spread(
             egui::Id::new(("span", spread_index)),
             &span.section_id,
             &span.photo_id,
-            span.rect_mm,
+            rect_mm,
             previews.get(&span.photo_id),
+            context,
+            selected,
         );
         merge_interaction(&mut interaction, hit);
     }
@@ -509,6 +683,9 @@ fn merge_interaction(target: &mut SpreadInteraction, hit: SpreadInteraction) {
     }
     if target.crop_center.is_none() {
         target.crop_center = hit.crop_center;
+    }
+    if target.frame.is_none() {
+        target.frame = hit.frame;
     }
 }
 
@@ -529,7 +706,7 @@ fn page_caption(ui: &Ui, slot: EguiRect, index: usize, page_sections: &[usize], 
     );
 }
 
-/// Sammelt Klicks und Crop-Züge auf den Areas eines Blatts.
+/// Sammelt Klicks, Crop-Züge und Rahmen-Züge auf den Areas eines Blatts.
 #[allow(clippy::too_many_arguments)]
 fn collect_interactions(
     ui: &Ui,
@@ -540,10 +717,20 @@ fn collect_interactions(
     spread_index: usize,
     half: usize,
     previews: &HashMap<PhotoId, PhotoPreview>,
+    selected: Option<&(SectionId, PhotoId)>,
 ) -> SpreadInteraction {
     let mut result = SpreadInteraction::default();
+    let bounds_mm = usable_rect(settings, page.page_index);
+    let context = FrameContext {
+        space: FrameSpace::Page,
+        bounds_mm,
+        bounds_screen: area_rect(settings, bounds_mm, slot),
+        min_size: settings.min_slot_mm.max(1.0),
+        fold_x: None,
+    };
     for (area_index, area) in page.areas.iter().enumerate() {
-        let rect = area_rect(settings, area.rect_mm, slot);
+        let rect_mm = ui_state.shown_frame(area.rect_mm, &area.photo_id);
+        let rect = area_rect(settings, rect_mm, slot);
         let hit = collect_interaction(
             ui,
             ui_state,
@@ -551,15 +738,18 @@ fn collect_interactions(
             egui::Id::new(("area", spread_index, half, area_index)),
             &page.section_id,
             &area.photo_id,
-            area.rect_mm,
+            rect_mm,
             previews.get(&area.photo_id),
+            context,
+            selected,
         );
         merge_interaction(&mut result, hit);
     }
     result
 }
 
-/// Ein Foto reagiert auf Klick (Auswahl) und Ziehen (Crop-Mittelpunkt).
+/// Ein Foto reagiert auf Klick (Auswahl), Ziehen im Bild (Crop-Mittelpunkt)
+/// und Ziehen an den acht Griffen des ausgewählten Rahmens.
 #[allow(clippy::too_many_arguments)]
 fn collect_interaction(
     ui: &Ui,
@@ -570,15 +760,42 @@ fn collect_interaction(
     photo_id: &PhotoId,
     rect_mm: Rect,
     preview: Option<&PhotoPreview>,
+    context: FrameContext,
+    selected: Option<&(SectionId, PhotoId)>,
 ) -> SpreadInteraction {
     let mut result = SpreadInteraction::default();
+    let selected_here = selected_here(selected, section_id, photo_id) && preview.is_some();
+    let resizing = ui_state.is_frame_dragging(section_id, photo_id);
+    let handles = if selected_here {
+        frame_handle_rects(rect)
+    } else {
+        Vec::new()
+    };
+    let pointer_over_handle = ui.input(|input| {
+        input.pointer.hover_pos().is_some_and(|pointer| {
+            handles
+                .iter()
+                .any(|(_, handle_rect)| handle_rect.expand(2.5).contains(pointer))
+        })
+    });
     let centered_uv = preview.map_or_else(Rect::default, |photo| {
         crate::kernel::layout::cover_crop_uv(rect_mm, photo.source_aspect)
     });
     let movable = centered_uv.w < 1.0 - f64::EPSILON || centered_uv.h < 1.0 - f64::EPSILON;
-    let mut response = ui.interact(rect, id, egui::Sense::click_and_drag());
+    let mut response = if resizing {
+        ui.interact(rect, id, egui::Sense::hover())
+    } else {
+        ui.interact(rect, id, egui::Sense::click_and_drag())
+    };
     if let Some(photo) = preview {
-        let hint = if movable {
+        let hint = if resizing {
+            "Rahmen wird verändert".to_owned()
+        } else if selected_here {
+            format!(
+                "{} · Ziehen verschiebt den Ausschnitt; blaue Griffe ändern den Rahmen",
+                photo.orientation.label()
+            )
+        } else if movable {
             format!(
                 "{} · Ziehen, um den Bildausschnitt zu verschieben",
                 photo.orientation.label()
@@ -588,11 +805,16 @@ fn collect_interaction(
         };
         response = response.on_hover_text(hint);
     }
-    if movable {
+    if movable && !pointer_over_handle && !resizing {
         response = response.on_hover_cursor(egui::CursorIcon::Grab);
     }
 
-    if response.drag_started() && movable && ui_state.crop_drag.is_none() {
+    if response.drag_started()
+        && movable
+        && !pointer_over_handle
+        && !resizing
+        && ui_state.crop_drag.is_none()
+    {
         let origin = ui.input(|input| input.pointer.hover_pos().unwrap_or_else(|| rect.center()));
         ui_state.crop_drag = CropDrag::new(
             section_id.clone(),
@@ -605,13 +827,13 @@ fn collect_interaction(
     }
 
     let dragging = ui_state.is_dragging(section_id, photo_id);
-    if response.hovered() || dragging {
+    if response.hovered() || dragging || selected_here {
         ui.painter().rect_stroke(
             rect,
             0.0,
             Stroke::new(
-                if dragging { 3.0 } else { 2.0 },
-                if dragging {
+                if dragging || resizing { 3.0 } else { 2.0 },
+                if dragging || resizing {
                     Color32::from_rgb(255, 180, 40)
                 } else {
                     Color32::from_rgb(80, 180, 255)
@@ -623,10 +845,121 @@ fn collect_interaction(
     if dragging {
         response = response.on_hover_cursor(egui::CursorIcon::Grabbing);
     }
-    if response.clicked() && ui_state.crop_drag.is_none() {
+    if response.clicked() && ui_state.crop_drag.is_none() && !pointer_over_handle && !resizing {
         result.clicked = Some((section_id.clone(), photo_id.clone()));
     }
+    if selected_here {
+        let hit = collect_frame_handles(
+            ui,
+            ui_state,
+            &handles,
+            id,
+            section_id,
+            photo_id,
+            rect_mm,
+            context,
+            preview.map_or(1.0, |photo| photo.source_aspect),
+        );
+        merge_interaction(&mut result, hit);
+    }
     result
+}
+
+fn selected_here(
+    selected: Option<&(SectionId, PhotoId)>,
+    section_id: &SectionId,
+    photo_id: &PhotoId,
+) -> bool {
+    selected.is_some_and(|(selected_section, selected_photo)| {
+        selected_section == section_id && selected_photo == photo_id
+    })
+}
+
+/// Acht Griffe: vier Seiten und vier Ecken. Der Trefferbereich ist etwas größer
+/// als das sichtbare Quadrat, damit man sie auch auf einem Laptop trifft.
+fn frame_handle_rects(frame: EguiRect) -> Vec<(ResizeHandle, EguiRect)> {
+    let size = 8.0_f32;
+    let center = frame.center();
+    [
+        (ResizeHandle::Top, Pos2::new(center.x, frame.min.y)),
+        (ResizeHandle::Bottom, Pos2::new(center.x, frame.max.y)),
+        (ResizeHandle::Left, Pos2::new(frame.min.x, center.y)),
+        (ResizeHandle::Right, Pos2::new(frame.max.x, center.y)),
+        (ResizeHandle::TopLeft, frame.min),
+        (ResizeHandle::TopRight, Pos2::new(frame.max.x, frame.min.y)),
+        (
+            ResizeHandle::BottomLeft,
+            Pos2::new(frame.min.x, frame.max.y),
+        ),
+        (ResizeHandle::BottomRight, frame.max),
+    ]
+    .into_iter()
+    .map(|(handle, position)| {
+        (
+            handle,
+            EguiRect::from_center_size(position, Vec2::splat(size)),
+        )
+    })
+    .collect()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn collect_frame_handles(
+    ui: &Ui,
+    ui_state: &mut UiState,
+    handles: &[(ResizeHandle, EguiRect)],
+    id: egui::Id,
+    section_id: &SectionId,
+    photo_id: &PhotoId,
+    rect_mm: Rect,
+    context: FrameContext,
+    source_aspect: f64,
+) -> SpreadInteraction {
+    let result = SpreadInteraction::default();
+    for (index, &(handle, visual)) in handles.iter().enumerate() {
+        let hit = visual.expand(2.5);
+        let mut response = ui.interact(hit, id.with(("frame-handle", index)), egui::Sense::drag());
+        let color = if response.hovered() || response.dragged() {
+            Color32::from_rgb(255, 180, 40)
+        } else {
+            Color32::from_rgb(80, 180, 255)
+        };
+        ui.painter().rect_filled(visual, 2.0, Color32::WHITE);
+        ui.painter().rect_stroke(
+            visual,
+            1.0,
+            Stroke::new(1.5, color),
+            egui::StrokeKind::Outside,
+        );
+        response = response.on_hover_cursor(resize_cursor(handle));
+        if response.drag_started() && ui_state.frame_drag.is_none() {
+            if let Some(pointer) = ui.input(|input| input.pointer.hover_pos()) {
+                ui_state.frame_drag = Some(FrameDrag::new(
+                    section_id.clone(),
+                    photo_id.clone(),
+                    context.space,
+                    handle,
+                    pointer,
+                    rect_mm,
+                    context.bounds_mm,
+                    context.bounds_screen,
+                    source_aspect,
+                    context.min_size,
+                    context.fold_x,
+                ));
+            }
+        }
+    }
+    result
+}
+
+const fn resize_cursor(handle: ResizeHandle) -> egui::CursorIcon {
+    match handle {
+        ResizeHandle::Left | ResizeHandle::Right => egui::CursorIcon::ResizeHorizontal,
+        ResizeHandle::Top | ResizeHandle::Bottom => egui::CursorIcon::ResizeVertical,
+        ResizeHandle::TopLeft | ResizeHandle::BottomRight => egui::CursorIcon::ResizeNwSe,
+        ResizeHandle::TopRight | ResizeHandle::BottomLeft => egui::CursorIcon::ResizeNeSw,
+    }
 }
 
 /// Zeichnet ein weißes Blatt mit den (nicht gestreckten) Bildrahmen.
@@ -665,8 +998,11 @@ fn draw_page(
         return;
     }
 
-    for area in &page.areas {
-        let rect = area_rect(settings, area.rect_mm, slot);
+    let mut areas: Vec<&crate::kernel::layout::PlacedPhoto> = page.areas.iter().collect();
+    areas.sort_by_key(|area| !ui_state.is_frame_dragging(&page.section_id, &area.photo_id));
+    for area in areas {
+        let rect_mm = ui_state.shown_frame(area.rect_mm, &area.photo_id);
+        let rect = area_rect(settings, rect_mm, slot);
         let Some(preview) = previews.get(&area.photo_id) else {
             continue;
         };
@@ -674,7 +1010,7 @@ fn draw_page(
         if let Some(texture) = ui_state.textures.get(&area.photo_id) {
             // Kein Strecken: derselbe nicht-destruktive `<cutout>`-Viewport
             // wie im Export (SPEC-11/19), nur mit verschobenem Mittelpunkt.
-            let uv = positioned_crop_uv(area.rect_mm, preview.source_aspect, center);
+            let uv = positioned_crop_uv(rect_mm, preview.source_aspect, center);
             let uv_rect = EguiRect::from_min_max(
                 Pos2::new(as_f32(uv.x), as_f32(uv.y)),
                 Pos2::new(as_f32(uv.right()), as_f32(uv.bottom())),
@@ -694,6 +1030,7 @@ fn draw_page(
 fn draw_band(
     ui: &Ui,
     span: &SpanPlacement,
+    rect_mm: Rect,
     rect: EguiRect,
     ui_state: &UiState,
     previews: &HashMap<PhotoId, PhotoPreview>,
@@ -704,7 +1041,7 @@ fn draw_band(
     };
     let center = ui_state.shown_center(preview.crop_center, &span.photo_id);
     if let Some(texture) = ui_state.textures.get(&span.photo_id) {
-        let uv = positioned_crop_uv(span.rect_mm, preview.source_aspect, center);
+        let uv = positioned_crop_uv(rect_mm, preview.source_aspect, center);
         let uv_rect = EguiRect::from_min_max(
             Pos2::new(as_f32(uv.x), as_f32(uv.y)),
             Pos2::new(as_f32(uv.right()), as_f32(uv.bottom())),
@@ -803,6 +1140,7 @@ mod tests {
             weight: crate::kernel::model::Weight::Medium,
             span: false,
             crop_center: CropCenter::default(),
+            manual_frame: None,
         }
     }
 
@@ -848,6 +1186,32 @@ mod tests {
             next.current.y < 0.75,
             "vom Rand aus darf der nächste Zug nicht in einer toten Zone hängen"
         );
+    }
+
+    #[test]
+    fn frame_drag_converts_screen_pixels_to_page_millimetres() {
+        let start = Rect::new(20.0, 30.0, 100.0, 50.0);
+        let bounds = Rect::new(0.0, 0.0, 300.0, 200.0);
+        let mut drag = FrameDrag::new(
+            SectionId::from_literal("s"),
+            PhotoId::from_literal("p"),
+            FrameSpace::Page,
+            ResizeHandle::Right,
+            Pos2::new(120.0, 55.0),
+            start,
+            bounds,
+            EguiRect::from_min_size(Pos2::ZERO, Vec2::new(300.0, 200.0)),
+            2.0,
+            20.0,
+            None,
+        );
+        drag.current = drag.rect_at(Pos2::new(170.0, 55.0));
+        assert!((drag.current.x - start.x).abs() < f64::EPSILON);
+        assert!((drag.current.h - start.h).abs() < f64::EPSILON);
+        assert!((drag.current.w - 150.0).abs() < f64::EPSILON);
+        let frame = drag.manual_frame();
+        assert_eq!(frame.space, FrameSpace::Page);
+        assert_eq!(frame.rect_mm, drag.current);
     }
 
     #[test]

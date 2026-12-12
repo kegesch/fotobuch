@@ -84,6 +84,17 @@ BLOB bleiben unverändert; „Bildausschnitt zurücksetzen“ stellt die Mitte w
 her. Die Projektdatei bleibt Version 1 — alte Dateien laden mit zentriertem
 Standardwert.
 
+**Neu (2026-12-12): Manuelle Rahmen-Korrektur.** Zusätzlich zum Auto-Layout
+läs sich jedes ausgewählte Foto an acht blauen Griffen ziehen: Seiten verändern
+Breite oder Höhe, Ecken skalieren proportional. Die harten AR-Grenzen, Ränder
+und Abstände bleiben erhalten; die übrigen Fotos werden automatisch um den
+manuellen Rahmen herum neu angeordnet. Der Crop bleibt ein nicht-destruktiver
+`<cutout>`-Viewport. Der Rahmen wird pro Foto seiten-/spread-lokal in mm
+gespeichert, folgt dem Foto bei späterer Auto-Paginierung und ist ein Undo-Schritt.
+In den Bildoptionen lässt er sich auf Auto-Layout zurücksetzen. Wenn nicht mehr
+genug Platz für alle Fotos bleibt, verwendet die betroffene Seite weiterhin das
+Auto-Layout. Details: [`docs/VALIDATION.md`](docs/VALIDATION.md) L1.22.
+
 **Korrektur 2026-12-08, zweiter Teil (Lazy Loading, ausdrückliche
 Nutzer-Freigabe):** Der Nutzer möchte in der Sidebar **immer Previews** und
 den Download erst **beim Drop in die Sektion**; für HEIC „download + jpg

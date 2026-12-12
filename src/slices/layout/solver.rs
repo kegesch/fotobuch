@@ -37,10 +37,10 @@
 
 use crate::kernel::{
     layout::{
-        frame_aspect_bounds, spread_indices, LayoutPlan, PageLayout, PlacedPhoto, Rect,
+        fit_frame, frame_aspect_bounds, spread_indices, LayoutPlan, PageLayout, PlacedPhoto, Rect,
         SpanPlacement,
     },
-    model::{Book, Photo, PhotoId, Section, SectionId, Settings},
+    model::{Book, FrameSpace, Photo, PhotoId, Section, SectionId, Settings},
 };
 
 /// Maximal akzeptable Anzahl Fotos pro Einzelblatt (PLAN.md Kapitel 3).
@@ -505,9 +505,252 @@ fn layout_in_rect(photos: &[Photo], settings: &Settings, usable: Rect) -> Vec<Pl
     place_solution(&geo, usable, &ordered, &solution)
 }
 
+/// Konflikt im Sinne der L1-Abstandsregel: Zwei Rahmen dürfen sich weder
+/// überlappen noch in beiden Achsen weniger als `gap_mm` Abstand haben.
+fn frames_conflict(a: Rect, b: Rect, gap: f64) -> bool {
+    a.x < b.right() + gap - EPS
+        && b.x < a.right() + gap - EPS
+        && a.y < b.bottom() + gap - EPS
+        && b.y < a.bottom() + gap - EPS
+}
+
+/// Zieht ein Rechteck von einem freien Rechteck ab und zerlegt den Rest in
+/// bis zu vier disjunkte Rechtecke. Die Kanten des Hindernisses bleiben als
+/// Trennlinien; deshalb halten alle resultierenden Rahmen den geforderten Abstand.
+fn subtract_rect(free: Rect, obstacle: Rect) -> Vec<Rect> {
+    if !free.overlaps(obstacle, EPS) {
+        return vec![free];
+    }
+    let left = free.x.max(obstacle.x);
+    let top = free.y.max(obstacle.y);
+    let right = free.right().min(obstacle.right());
+    let bottom = free.bottom().min(obstacle.bottom());
+    let mut result = Vec::new();
+    if left > free.x + EPS {
+        result.push(Rect::new(free.x, free.y, left - free.x, free.h));
+    }
+    if right < free.right() - EPS {
+        result.push(Rect::new(right, free.y, free.right() - right, free.h));
+    }
+    if top > free.y + EPS {
+        result.push(Rect::new(left, free.y, right - left, top - free.y));
+    }
+    if bottom < free.bottom() - EPS {
+        result.push(Rect::new(
+            left,
+            bottom,
+            right - left,
+            free.bottom() - bottom,
+        ));
+    }
+    result
+}
+
+/// Ordnet automatische Fotos in den freien Regionen um feste manuelle Rahmen
+/// an. `None` bedeutet: Für alle Fotos ist kein brauchbarer Platz vorhanden —
+/// der Aufrufer lässt dann die manuellen Rahmen für diese Seite fallen weg.
+fn layout_around_frames(
+    photos: &[Photo],
+    settings: &Settings,
+    usable: Rect,
+    fixed: &[Rect],
+) -> Option<Vec<PlacedPhoto>> {
+    if photos.is_empty() {
+        return Some(Vec::new());
+    }
+    let gap = settings.gap_mm.max(0.0);
+    let mut regions = vec![usable];
+    for &rect in fixed {
+        let obstacle = Rect::new(
+            rect.x - gap,
+            rect.y - gap,
+            rect.w + 2.0 * gap,
+            rect.h + 2.0 * gap,
+        );
+        regions = regions
+            .iter()
+            .flat_map(|&free| subtract_rect(free, obstacle))
+            .collect();
+    }
+    // Die Zerteilung erzeugt benachbarte Regionen mit gemeinsamer Kante.
+    // Jede Region um gap/2 zurücksetzen, damit dort nicht zwei automatische
+    // Rahmen mit Abstand 0 aneinander stoßen. Ohne feste Rahmen bleibt die
+    // einzige Region exakt die Nutzfläche (Goldens unverändert).
+    if !fixed.is_empty() && gap > 0.0 {
+        let inset = gap / 2.0;
+        regions = regions
+            .into_iter()
+            .map(|region| {
+                Rect::new(
+                    region.x + inset,
+                    region.y + inset,
+                    (region.w - 2.0 * inset).max(0.0),
+                    (region.h - 2.0 * inset).max(0.0),
+                )
+            })
+            .collect();
+    }
+    let min_region = settings.min_slot_mm.max(1.0);
+    let mut usable_regions: Vec<Rect> = regions
+        .iter()
+        .copied()
+        .filter(|region| region.w >= min_region && region.h >= min_region)
+        .collect();
+    if usable_regions.is_empty() {
+        usable_regions = regions
+            .into_iter()
+            .filter(|region| region.w > 1.0 && region.h > 1.0)
+            .collect();
+    }
+    if usable_regions.is_empty() {
+        return None;
+    }
+
+    // Dieselbe gewichtsdichte Verteilung wie beim Falzbild: zuerst jede Region
+    // belegen, dann das restliche Foto an die kleinste resultierende Dichte.
+    let mut ordered = photos.to_vec();
+    ordered.sort_by(|a, b| {
+        b.weight
+            .ratio(settings)
+            .total_cmp(&a.weight.ratio(settings))
+    });
+    let mut order: Vec<usize> = (0..usable_regions.len()).collect();
+    order.sort_by(|&a, &b| {
+        usable_regions[b]
+            .area()
+            .total_cmp(&usable_regions[a].area())
+    });
+    let mut buckets: Vec<Vec<Photo>> = vec![Vec::new(); usable_regions.len()];
+    let mut loads = vec![0.0_f64; usable_regions.len()];
+    for (slot, photo) in ordered.iter().take(usable_regions.len()).enumerate() {
+        let index = order[slot];
+        loads[index] += photo.weight.ratio(settings).max(0.01);
+        buckets[index].push(photo.clone());
+    }
+    for photo in ordered.iter().skip(usable_regions.len()) {
+        let weight = photo.weight.ratio(settings).max(0.01);
+        let mut best = 0_usize;
+        let mut best_density = f64::INFINITY;
+        for (index, region) in usable_regions.iter().enumerate() {
+            let density = (loads[index] + weight) / region.area().max(EPS);
+            if density < best_density - EPS {
+                best_density = density;
+                best = index;
+            }
+        }
+        loads[best] += weight;
+        buckets[best].push(photo.clone());
+    }
+
+    let mut placed = Vec::with_capacity(photos.len());
+    for (region, bucket) in usable_regions.iter().zip(&buckets) {
+        placed.extend(layout_in_rect(bucket, settings, *region));
+    }
+    if placed.len() != photos.len()
+        || placed.iter().any(|area| {
+            area.rect_mm.w < min_region - EPS
+                || area.rect_mm.h <= EPS
+                || fixed
+                    .iter()
+                    .any(|&rect| frames_conflict(area.rect_mm, rect, gap))
+        })
+    {
+        return None;
+    }
+    sort_placed_by_weight(photos, settings, &mut placed);
+    Some(placed)
+}
+
+/// Sortiert eine Seite nach Gewicht (weich) und innerhalb gleicher Gewichte
+/// nach der ursprünglichen Foto-Reihenfolge.
+fn sort_placed_by_weight(photos: &[Photo], settings: &Settings, placed: &mut [PlacedPhoto]) {
+    let rank = |id: &PhotoId| {
+        photos
+            .iter()
+            .position(|photo| &photo.id == id)
+            .unwrap_or(usize::MAX)
+    };
+    let weight = |id: &PhotoId| {
+        photos
+            .iter()
+            .find(|photo| &photo.id == id)
+            .map_or(0.0, |photo| photo.weight.ratio(settings))
+    };
+    placed.sort_by(|a, b| {
+        weight(&b.photo_id)
+            .total_cmp(&weight(&a.photo_id))
+            .then_with(|| rank(&a.photo_id).cmp(&rank(&b.photo_id)))
+    });
+}
+
+/// Ordnet Fotos um beliebige feste Hindernisse (z. B. einen Falz-Streifen und
+/// manuelle Rahmen). `None` heißt: Mindestens ein manueller Rahmen passt nicht
+/// gleichzeitig mit allen anderen Fotos auf die Seite.
+fn layout_with_fixed_frames(
+    photos: &[Photo],
+    settings: &Settings,
+    usable: Rect,
+    extra_fixed: &[Rect],
+) -> Option<Vec<PlacedPhoto>> {
+    let mut obstacles = extra_fixed.to_vec();
+    let mut fixed = Vec::new();
+    let mut automatic = Vec::new();
+    for photo in photos {
+        if let Some(frame) = photo
+            .manual_frame
+            .filter(|frame| frame.space == FrameSpace::Page)
+        {
+            if let Some(rect) = fit_frame(
+                frame.rect_mm,
+                usable,
+                photo.aspect_ratio(),
+                settings.min_slot_mm,
+                None,
+            ) {
+                if obstacles
+                    .iter()
+                    .all(|&other| !frames_conflict(rect, other, settings.gap_mm.max(0.0)))
+                {
+                    obstacles.push(rect);
+                    fixed.push(PlacedPhoto {
+                        photo_id: photo.id.clone(),
+                        rect_mm: rect,
+                    });
+                    continue;
+                }
+            }
+        }
+        automatic.push(photo.clone());
+    }
+    let mut placed = layout_around_frames(&automatic, settings, usable, &obstacles)?;
+    placed.extend(fixed);
+    sort_placed_by_weight(photos, settings, &mut placed);
+    Some(placed)
+}
+
+/// Ordnet ein Blatt unter Beachtung gültiger manueller Rahmen an. Die übrigen
+/// Fotos fließen um die festen Rahmen; bei nicht mehr ausreichendem Platz fällt
+/// die Seite als Ganzes auf das unveränderte Auto-Layout zurück (kein Foto-
+/// Verlust und keine Überlappung).
+fn layout_page_respecting_frames(
+    photos: &[Photo],
+    settings: &Settings,
+    usable: Rect,
+) -> Vec<PlacedPhoto> {
+    if !photos.iter().any(|photo| {
+        photo
+            .manual_frame
+            .is_some_and(|frame| frame.space == FrameSpace::Page)
+    }) {
+        return layout_in_rect(photos, settings, usable);
+    }
+    layout_with_fixed_frames(photos, settings, usable, &[])
+        .unwrap_or_else(|| layout_in_rect(photos, settings, usable))
+}
+
 /// Ein vollständig angeordnetes Einzelblatt (Nutzfläche aus `page_index`).
 fn layout_page(photos: &[Photo], settings: &Settings, page_index: u16) -> Vec<PlacedPhoto> {
-    layout_in_rect(photos, settings, usable_rect(settings, page_index))
+    layout_page_respecting_frames(photos, settings, usable_rect(settings, page_index))
 }
 
 // ---------------------------------------------------------------------------
@@ -527,6 +770,17 @@ const BAND_MIN_WIDTH_FRACTION: f64 = 0.25;
 const BAND_MIN_REGION_MM: f64 = 20.0;
 /// Mindestplatz für die äußeren Streifen, solange Restbilder vorhanden sind.
 const BAND_SIDE_ROOM_MM: f64 = 40.0;
+
+/// Nutzbare Fläche eines ganzen Spreads in Spreadkoordinaten.
+fn spread_usable_rect(settings: &Settings) -> Rect {
+    let margin = settings.margin_mm.max(0.0);
+    Rect::new(
+        margin,
+        margin,
+        (2.0 * settings.page_width_mm - 2.0 * margin).max(1.0),
+        (settings.page_height_mm - 2.0 * margin).max(1.0),
+    )
+}
 
 /// Geometrie des spannenden Bildes in **Spread-Koordinaten** (M4):
 /// horizontal auf der Falz (`x = page_width_mm`) zentriert, vertikal zentriert.
@@ -722,6 +976,34 @@ fn layout_around_band(
     ranked.into_iter().map(|(_, area)| area).collect()
 }
 
+/// Anteil eines Spread-Streifens auf einem einzelnen Blatt, in Seitenkoordinaten.
+fn band_rect_on_page(band: Rect, settings: &Settings, page_index: u16) -> Rect {
+    let page_w = settings.page_width_mm.max(1.0);
+    if page_index % 2 == 0 {
+        let right = band.right().min(page_w);
+        Rect::new(band.x, band.y, (right - band.x).max(0.0), band.h)
+    } else {
+        let left = (band.x - page_w).max(0.0);
+        let right = band.right() - page_w;
+        Rect::new(left, band.y, (right - left).max(0.0), band.h)
+    }
+}
+
+/// Wie `layout_around_band`, berücksichtigt aber zusätzlich manuelle Rahmen auf
+/// den normalen Fotos. Ohne solche Rahmen bleibt die bisherige Regionenfolge
+/// unverändert; mit ihnen wird der Streifen einfach ein weiteres Hindernis.
+fn layout_band_page_respecting_frames(
+    photos: &[Photo],
+    settings: &Settings,
+    page_index: u16,
+    band: Rect,
+) -> Vec<PlacedPhoto> {
+    let usable = usable_rect(settings, page_index);
+    let band_on_page = band_rect_on_page(band, settings, page_index);
+    layout_with_fixed_frames(photos, settings, usable, &[band_on_page])
+        .unwrap_or_else(|| layout_around_band(photos, settings, page_index, band))
+}
+
 /// Gehören **beide** Hälften eines Spreads zur Sektion `section`?
 fn spread_both_in(
     spreads: &[(Option<usize>, Option<usize>)],
@@ -876,8 +1158,33 @@ pub fn solve(book: &Book) -> LayoutPlan {
     let mut band_rects: Vec<Option<Rect>> = vec![None; spreads.len()];
     for (spread_index, claim) in claimed.iter().enumerate() {
         if let Some((_, photo)) = claim {
-            band_rects[spread_index] =
-                Some(band_geometry(photo, settings, surrounding[spread_index]));
+            let automatic = band_geometry(photo, settings, surrounding[spread_index]);
+            let manual = photo
+                .manual_frame
+                .filter(|frame| frame.space == FrameSpace::Spread)
+                .and_then(|frame| {
+                    fit_frame(
+                        frame.rect_mm,
+                        spread_usable_rect(settings),
+                        photo.aspect_ratio(),
+                        settings.min_slot_mm,
+                        Some(settings.page_width_mm),
+                    )
+                })
+                .filter(|&rect| {
+                    // Ein manueller Streifen wird nur übernommen, wenn auf beiden
+                    // Blättern noch alle übrigen Fotos Platz finden.
+                    let (left, right) = spreads[spread_index];
+                    left.into_iter().chain(right).all(|global| {
+                        pages.get(global).is_none_or(|(_, page_photos)| {
+                            let page_index = u16::try_from(global + 1).unwrap_or(u16::MAX);
+                            page_photos.is_empty()
+                                || layout_around_band(page_photos, settings, page_index, rect).len()
+                                    == page_photos.len()
+                        })
+                    })
+                });
+            band_rects[spread_index] = Some(manual.unwrap_or(automatic));
         }
     }
 
@@ -909,12 +1216,25 @@ pub fn solve(book: &Book) -> LayoutPlan {
             page.empty = band.is_none();
         } else if let Some(spread_index) = band {
             if let Some(band_rect) = band_rects.get(spread_index).copied().flatten() {
-                page.areas = layout_around_band(photos, settings, page_index, band_rect);
+                page.areas = if photos.iter().any(|photo| {
+                    photo
+                        .manual_frame
+                        .is_some_and(|frame| frame.space == FrameSpace::Page)
+                }) {
+                    layout_band_page_respecting_frames(photos, settings, page_index, band_rect)
+                } else {
+                    layout_around_band(photos, settings, page_index, band_rect)
+                };
             } else {
-                page.areas = layout_in_rect(photos, settings, usable_rect(settings, page_index));
+                page.areas = layout_page_respecting_frames(
+                    photos,
+                    settings,
+                    usable_rect(settings, page_index),
+                );
             }
         } else {
-            page.areas = layout_in_rect(photos, settings, usable_rect(settings, page_index));
+            page.areas =
+                layout_page_respecting_frames(photos, settings, usable_rect(settings, page_index));
         }
         plan.pages.push(page);
     }
@@ -1056,23 +1376,4 @@ pub fn arrange_page(photos: &[Photo], settings: &Settings, page_index: u16) -> V
     layout_page(photos, settings, page_index)
 }
 
-/// Nutzbares Rechteck eines Einzelblatts (SPEC-08).
-///
-/// `page_index` ist die **globale, 1-basierte** Seitenzahl über alle
-/// Sektionen. Seite 1 ist eine rechte Seite (Falz links), gerade Seiten sind
-/// linke Seiten (Falz rechts). In einem Spread `(2k, 2k+1)` zeigt der Gutter
-/// beider Hälften damit zur Falz; mit sektions-lokaler Zählung würde er an
-/// Sektionsgrenzen umkippen.
-#[must_use]
-pub fn usable_rect(settings: &Settings, page_index: u16) -> Rect {
-    let margin = settings.margin_mm.max(0.0);
-    let gutter = settings.gutter_mm.max(0.0);
-    let mut x = margin;
-    let mut width = settings.page_width_mm - 2.0 * margin;
-    if page_index % 2 == 1 {
-        x += gutter;
-    }
-    width -= gutter;
-    let height = settings.page_height_mm - 2.0 * margin;
-    Rect::new(x, margin, width.max(1.0), height.max(1.0))
-}
+pub use crate::kernel::layout::usable_rect;

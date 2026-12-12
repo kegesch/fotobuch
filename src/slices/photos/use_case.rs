@@ -120,6 +120,7 @@ pub fn photo_from_path(path: &Path) -> Result<Photo, String> {
         weight: crate::kernel::model::Weight::Medium,
         span: false,
         crop_center: CropCenter::default(),
+        manual_frame: None,
     })
 }
 

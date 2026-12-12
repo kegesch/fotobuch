@@ -9,7 +9,10 @@ use crate::{
             cover_crop_uv, frame_aspect_bounds, spread_indices, LayoutPlan, PageLayout,
             PlacedPhoto, Rect,
         },
-        model::{Book, CropCenter, Photo, PhotoId, Section, SectionId, Settings, Weight},
+        model::{
+            Book, CropCenter, FrameSpace, ManualFrame, Photo, PhotoId, Section, SectionId,
+            Settings, Weight,
+        },
     },
     slices::layout::{solver, solver::MAX_PHOTOS_PER_PAGE},
 };
@@ -45,6 +48,7 @@ fn photo(id: &str, w: u32, h: u32, weight: Weight) -> Photo {
         weight,
         span: false,
         crop_center: CropCenter::default(),
+        manual_frame: None,
     }
 }
 
@@ -208,35 +212,43 @@ fn assert_invariants(book: &Book, plan: &LayoutPlan) {
     // Bündigkeit: Fotos einer Zeile teilen y, Höhe und Start-x. Zeilen selbst
     // sind durch die generische Abstandsprüfung oben mit mindestens gap_mm
     // getrennt. Die Flächenproportionalität nach Gewicht prüft L1.7 separat.
-    for page in &plan.pages {
-        if page.empty {
-            continue;
-        }
-        let usable = solver::usable_rect(&book.settings, page.page_index);
-        let mut rows: Vec<Vec<&PlacedPhoto>> = Vec::new();
-        for area in &page.areas {
-            let position = rows.iter().position(|row| {
-                row.first()
-                    .is_some_and(|first| (first.rect_mm.y - area.rect_mm.y).abs() < EPS)
-            });
-            match position {
-                Some(position) => rows[position].push(area),
-                None => rows.push(vec![area]),
+    // Ein manueller Rahmen bewusst durchbricht diese Auto-Layout-Invariante.
+    let has_manual_frame = book
+        .sections
+        .iter()
+        .flat_map(|section| &section.photos)
+        .any(|photo| photo.manual_frame.is_some());
+    if !has_manual_frame {
+        for page in &plan.pages {
+            if page.empty {
+                continue;
             }
-        }
-        for row in &rows {
-            let first = row[0].rect_mm;
-            assert!(
-                row.iter()
-                    .all(|area| (area.rect_mm.h - first.h).abs() < EPS),
-                "gemeinsame Zeilenhöhe auf Seite {}",
-                page.page_index
-            );
-            assert!(
-                (first.x - usable.x).abs() < EPS,
-                "Zeilen beginnen bündig auf Seite {}",
-                page.page_index
-            );
+            let usable = solver::usable_rect(&book.settings, page.page_index);
+            let mut rows: Vec<Vec<&PlacedPhoto>> = Vec::new();
+            for area in &page.areas {
+                let position = rows.iter().position(|row| {
+                    row.first()
+                        .is_some_and(|first| (first.rect_mm.y - area.rect_mm.y).abs() < EPS)
+                });
+                match position {
+                    Some(position) => rows[position].push(area),
+                    None => rows.push(vec![area]),
+                }
+            }
+            for row in &rows {
+                let first = row[0].rect_mm;
+                assert!(
+                    row.iter()
+                        .all(|area| (area.rect_mm.h - first.h).abs() < EPS),
+                    "gemeinsame Zeilenhöhe auf Seite {}",
+                    page.page_index
+                );
+                assert!(
+                    (first.x - usable.x).abs() < EPS,
+                    "Zeilen beginnen bündig auf Seite {}",
+                    page.page_index
+                );
+            }
         }
     }
 
@@ -873,6 +885,295 @@ fn property_band_books_keep_every_photo_and_frame_aspects() {
             }
         }
     }
+}
+
+// ---------------------------------------------------------------------------
+// Manuelle Rahmen-Korrektur (Beschluss 2026-12-12)
+// ---------------------------------------------------------------------------
+
+fn page_frame(rect: Rect) -> ManualFrame {
+    ManualFrame {
+        space: FrameSpace::Page,
+        rect_mm: rect,
+    }
+}
+
+#[test]
+fn manual_frame_is_preserved_while_other_photos_reflow() {
+    let mut book = Book::new();
+    book.sections.push(Section {
+        id: SectionId::from_literal("s1"),
+        name: "Manuell".to_owned(),
+        pages: 1,
+        photos: (0..5)
+            .map(|index| {
+                photo(
+                    &format!("m{index}"),
+                    1200 + u32::try_from(index * 100).unwrap_or(0),
+                    900,
+                    Weight::all()[index % 4],
+                )
+            })
+            .collect(),
+    });
+    let automatic = solver::solve(&book);
+    let rect = Rect::new(22.0, 22.0, 120.0, 60.0);
+    book.sections[0].photos[0].manual_frame = Some(page_frame(rect));
+    let plan = solver::solve(&book);
+    assert_ne!(plan, automatic, "die übrigen Fotos werden neu angeordnet");
+    let placed = plan.pages[0]
+        .areas
+        .iter()
+        .find(|area| area.photo_id == PhotoId::from_literal("m0"))
+        .expect("manuelles Foto platziert");
+    assert!((placed.rect_mm.x - rect.x).abs() < EPS);
+    assert!((placed.rect_mm.y - rect.y).abs() < EPS);
+    assert!((placed.rect_mm.w - rect.w).abs() < EPS);
+    assert!((placed.rect_mm.h - rect.h).abs() < EPS);
+    assert_invariants(&book, &plan);
+}
+
+#[test]
+fn manual_resize_changes_the_crop_size_without_stretching() {
+    let mut book = Book::new();
+    book.sections.push(Section {
+        id: SectionId::from_literal("s1"),
+        name: "Crop".to_owned(),
+        pages: 1,
+        photos: vec![photo("p", 1200, 900, Weight::Large)],
+    });
+    book.sections[0].photos[0].manual_frame = Some(page_frame(Rect::new(22.0, 22.0, 166.0, 83.0)));
+    let plan = solver::solve(&book);
+    let rect = plan.pages[0].areas[0].rect_mm;
+    let uv = cover_crop_uv(rect, 4.0 / 3.0);
+    assert!((uv.w - 1.0).abs() < EPS);
+    assert!((uv.h - 2.0 / 3.0).abs() < 1e-6);
+    assert!(((uv.w / uv.h) * (4.0 / 3.0) - rect.aspect()).abs() < 1e-6);
+    assert_invariants(&book, &plan);
+}
+
+#[test]
+fn impossible_manual_frame_falls_back_to_auto_without_losing_photos() {
+    let mut book = Book::new();
+    book.sections.push(Section {
+        id: SectionId::from_literal("s1"),
+        name: "Zu groß".to_owned(),
+        pages: 1,
+        photos: (0..4)
+            .map(|index| photo(&format!("p{index}"), 1200, 900, Weight::Medium))
+            .collect(),
+    });
+    let automatic = solver::solve(&book);
+    book.sections[0].photos[0].manual_frame = Some(page_frame(Rect::new(22.0, 22.0, 166.0, 166.0)));
+    let plan = solver::solve(&book);
+    assert_eq!(
+        plan, automatic,
+        "kein Platz für alle Fotos ⇒ unverändertes Auto-Layout"
+    );
+    assert_invariants(&book, &plan);
+}
+
+#[test]
+fn conflicting_manual_frames_never_overlap() {
+    let mut book = Book::new();
+    book.sections.push(Section {
+        id: SectionId::from_literal("s1"),
+        name: "Konflikt".to_owned(),
+        pages: 1,
+        photos: vec![
+            photo("a", 1200, 900, Weight::Large),
+            photo("b", 1200, 900, Weight::Medium),
+            photo("c", 1200, 900, Weight::Small),
+        ],
+    });
+    let rect = Rect::new(30.0, 30.0, 100.0, 50.0);
+    book.sections[0].photos[0].manual_frame = Some(page_frame(rect));
+    book.sections[0].photos[1].manual_frame = Some(page_frame(rect));
+    let plan = solver::solve(&book);
+    assert_invariants(&book, &plan);
+    let a = plan.pages[0]
+        .areas
+        .iter()
+        .find(|area| area.photo_id == PhotoId::from_literal("a"))
+        .expect("a platziert");
+    let b = plan.pages[0]
+        .areas
+        .iter()
+        .find(|area| area.photo_id == PhotoId::from_literal("b"))
+        .expect("b platziert");
+    assert!(!a.rect_mm.overlaps(b.rect_mm, EPS));
+}
+
+#[test]
+fn several_manual_frames_keep_gaps_to_each_other_and_to_auto_frames() {
+    let mut book = Book::new();
+    book.sections.push(Section {
+        id: SectionId::from_literal("s1"),
+        name: "Mehrere Rahmen".to_owned(),
+        pages: 1,
+        photos: (0..6)
+            .map(|index| photo(&format!("p{index}"), 1200, 900, Weight::Medium))
+            .collect(),
+    });
+    for (index, rect) in [
+        Rect::new(22.0, 22.0, 80.0, 40.0),
+        Rect::new(120.0, 22.0, 60.0, 60.0),
+        Rect::new(22.0, 100.0, 100.0, 50.0),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        book.sections[0].photos[index].manual_frame = Some(page_frame(rect));
+    }
+    let plan = solver::solve(&book);
+    assert_invariants(&book, &plan);
+    for index in 0..3 {
+        let id = PhotoId::from_literal(&format!("p{index}"));
+        assert!(plan.pages[0].areas.iter().any(|area| area.photo_id == id));
+    }
+}
+
+#[test]
+fn manual_frame_follows_its_photo_when_pagination_changes_the_page() {
+    let mut book = Book::new();
+    book.sections.push(Section {
+        id: SectionId::from_literal("s1"),
+        name: "Seitenwechsel".to_owned(),
+        pages: 2,
+        photos: (0..4)
+            .map(|index| photo(&format!("p{index}"), 1200, 900, Weight::Medium))
+            .collect(),
+    });
+    let rect = Rect::new(22.0, 22.0, 120.0, 60.0);
+    book.sections[0].photos[0].manual_frame = Some(page_frame(rect));
+    let moved = book.sections[0].photos.remove(0);
+    book.sections[0].photos.push(moved);
+    let plan = solver::solve(&book);
+    let page = plan
+        .pages
+        .iter()
+        .find(|page| {
+            page.areas
+                .iter()
+                .any(|area| area.photo_id == PhotoId::from_literal("p0"))
+        })
+        .expect("p0 platziert");
+    assert_eq!(page.page_index, 2);
+    let placed = page
+        .areas
+        .iter()
+        .find(|area| area.photo_id == PhotoId::from_literal("p0"))
+        .expect("p0 auf Seite 2");
+    assert!((placed.rect_mm.w - rect.w).abs() < EPS);
+    assert!((placed.rect_mm.h - rect.h).abs() < EPS);
+    assert_invariants(&book, &plan);
+}
+
+#[test]
+fn manual_page_frame_also_works_on_a_band_page() {
+    let mut book = book_with_span(3, 6);
+    let automatic = solver::solve(&book);
+    let (left, right) = spread_indices(automatic.pages.len())[automatic.spans[0].spread_index];
+    let band_page = left.or(right).expect("vollständiger Spread");
+    let area = automatic.pages[band_page]
+        .areas
+        .iter()
+        .find(|area| {
+            automatic
+                .spans
+                .iter()
+                .all(|span| span.photo_id != area.photo_id)
+        })
+        .expect("normales Foto auf einer Band-Seite");
+    let photo_id = area.photo_id.clone();
+    let rect = Rect::new(area.rect_mm.x, area.rect_mm.y, 40.0, 30.0);
+    book.sections[0]
+        .photos
+        .iter_mut()
+        .find(|photo| photo.id == photo_id)
+        .expect("Foto")
+        .manual_frame = Some(page_frame(rect));
+    let plan = solver::solve(&book);
+    let page = plan
+        .pages
+        .iter()
+        .find(|page| page.areas.iter().any(|area| area.photo_id == photo_id))
+        .expect("manuelles Foto platziert");
+    let placed = page
+        .areas
+        .iter()
+        .find(|area| area.photo_id == photo_id)
+        .expect("manuelles Foto auf der Band-Seite");
+    assert!((placed.rect_mm.w - rect.w).abs() < EPS);
+    assert!((placed.rect_mm.h - rect.h).abs() < EPS);
+    assert_frame_aspects(&book, &plan);
+    let span = &plan.spans[0];
+    let spread_rect = if page.page_index % 2 == 0 {
+        placed.rect_mm
+    } else {
+        Rect::new(
+            placed.rect_mm.x + book.settings.page_width_mm,
+            placed.rect_mm.y,
+            placed.rect_mm.w,
+            placed.rect_mm.h,
+        )
+    };
+    assert!(!spread_rect.overlaps(span.rect_mm, EPS));
+}
+
+#[test]
+fn manual_span_frame_is_used_and_keeps_all_other_photos_around_it() {
+    let mut book = book_with_span(3, 6);
+    let rect = Rect::new(100.0, 40.0, 220.0, 110.0);
+    book.sections[0]
+        .photos
+        .iter_mut()
+        .find(|photo| photo.id == PhotoId::from_literal("big"))
+        .expect("Streifen-Foto")
+        .manual_frame = Some(ManualFrame {
+        space: FrameSpace::Spread,
+        rect_mm: rect,
+    });
+    let plan = solver::solve(&book);
+    assert_eq!(plan.spans.len(), 1);
+    assert!((plan.spans[0].rect_mm.x - rect.x).abs() < EPS);
+    assert!((plan.spans[0].rect_mm.y - rect.y).abs() < EPS);
+    assert!((plan.spans[0].rect_mm.w - rect.w).abs() < EPS);
+    assert!((plan.spans[0].rect_mm.h - rect.h).abs() < EPS);
+    assert_frame_aspects(&book, &plan);
+    let spreads = spread_indices(plan.pages.len());
+    let (left, right) = spreads[plan.spans[0].spread_index];
+    for global in left.into_iter().chain(right) {
+        let page = &plan.pages[global];
+        for area in &page.areas {
+            let spread_rect = if page.page_index % 2 == 0 {
+                area.rect_mm
+            } else {
+                Rect::new(
+                    area.rect_mm.x + book.settings.page_width_mm,
+                    area.rect_mm.y,
+                    area.rect_mm.w,
+                    area.rect_mm.h,
+                )
+            };
+            assert!(!spread_rect.overlaps(rect, EPS));
+        }
+    }
+    let mut placed: Vec<&str> = plan
+        .pages
+        .iter()
+        .flat_map(|page| page.areas.iter())
+        .map(|area| area.photo_id.as_str())
+        .chain(plan.spans.iter().map(|span| span.photo_id.as_str()))
+        .collect();
+    placed.sort_unstable();
+    let mut expected: Vec<&str> = book.sections[0]
+        .photos
+        .iter()
+        .map(|photo| photo.id.as_str())
+        .collect();
+    expected.sort_unstable();
+    assert_eq!(placed, expected);
 }
 
 // ---------------------------------------------------------------------------

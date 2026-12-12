@@ -281,6 +281,37 @@ Die zugehörigen Tests liegen in `src/slices/auto/use_case.rs`,
 Download einer großen Album-Menge
 und die Qualität der Immich-HEIC-Previews bleiben **L4 / menschliche Abnahme**.
 
+### L1.22 — Manuelle Rahmen-Korrektur (Beschluss 2026-12-12)
+
+Der Slice `frames` ergänzt das Auto-Layout um einzeln ziehbare Bildrahmen. Die
+Prüfung ist headless; das tatsächliche Drag-Gefühl und die Griffgröße sind L4.
+
+29. **Acht Griffe:** Ein ausgewähltes Foto zeigt Griffe an vier Seiten und vier
+    Ecken. Seiten verändern nur Breite oder Höhe, Ecken skalieren proportional.
+    Die gegenüberliegende Kante bleibt Anker; `resize_frame` klemmt auf die
+    Nutzfläche und die harten AR-Grenzen (`kernel/layout.rs`).
+30. **Kein Verlust / keine Überlappung:** Der Solver hält gültige manuelle Rahmen
+    fest und ordnet die übrigen Fotos in den freien Regionen neu an. Abstände
+    bleiben ≥ `gap_mm`; mehrere manuelle Rahmen werden auf Konflikte geprüft.
+    Passt ein manueller Rahmen nicht mit allen anderen Fotos auf die Seite, fällt
+    diese Seite vollständig auf das Auto-Layout zurück — kein Foto geht verloren.
+31. **Crop bleibt nicht-destruktiv:** Ein neuer Rahmen ändert die Größe des
+    `<cutout>`-Viewports; `positioned_crop_uv` bleibt die einzige Quelle. Der
+    sichtbare Ausschnitt hat das Rahmen-Seitenverhältnis, die BLOB-Daten bleiben
+    vollständig. Ziehen im Bild verschiebt weiterhin nur den Crop-Mittelpunkt.
+32. **Persistenz / Undo:** `Photo.manual_frame` ist seiten- oder spread-lokal in
+    Millimetern, folgt dem Foto bei einer anderen Auto-Paginierung und wird in
+    `*.foto.json` gespeichert. Alte Projekte laden mit `None` (Format Version 1).
+    Ein Drag ist ein Undo-Schritt; „Rahmen auf Auto-Layout zurücksetzen" entfernt
+    nur den manuellen Rahmen. Ein Wechsel von „über die Falz spannen" verwirft
+    einen inkompatiblen Seiten-Rahmen.
+33. **Streifen:** Auch ein Foto über der Falz lässt sich ziehen; `fold_x` hält die
+    Falz strikt innerhalb des Streifens. Normale Fotos auf einer Streifen-Seite
+    können weiterhin manuelle Rahmen haben.
+34. **Export:** `LayoutPlan` bleibt der einzige Vertrag. Der Export-Test
+    `manual_frame_geometry_and_crop_reach_the_export_unchanged` prüft Position,
+    Größe, Cutout und bytegleiche BLOBs. Die Golden-Snapshots bleiben unverändert.
+
 ## L2 — `.mcfx`-Export
 
 ### `cargo test --test export_roundtrip`

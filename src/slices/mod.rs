@@ -4,6 +4,7 @@
 pub mod auto;
 pub mod crops;
 pub mod export_cewe;
+pub mod frames;
 pub mod immich;
 pub mod layout;
 pub mod photos;

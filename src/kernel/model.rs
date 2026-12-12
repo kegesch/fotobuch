@@ -9,6 +9,8 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
+use crate::kernel::layout::Rect;
+
 /// Aktuelle Version des `*.foto.json`-Projektdateiformats.
 pub const PROJECT_FORMAT_VERSION: u8 = 1;
 
@@ -178,6 +180,28 @@ const fn clamp_unit(value: f64) -> f64 {
     }
 }
 
+/// Koordinatensystem eines manuell gesetzten Bildrahmens.
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub enum FrameSpace {
+    /// Blattkoordinaten: `x = 0` ist der linke Blattrand.
+    Page,
+    /// Spreadkoordinaten: `x = 0` ist der linke Spreadrand, die Falz liegt bei
+    /// `Settings.page_width_mm`. Wird nur für ein Foto mit `span = true` benutzt.
+    Spread,
+}
+
+/// Manuell veränderter Rahmen eines Fotos (Beschluss 2026-12-12).
+///
+/// Die Maße sind **Seiten-/Spread-lokal in Millimetern** und folgen dem Foto,
+/// wenn der Auto-Modus es auf eine andere Seite legt. `None` bedeutet: Größe
+/// und Position vollständig vom Auto-Layout bestimmen. Alte Projektdateien
+/// laden ohne das Feld mit `None`; das Projektformat bleibt Version 1.
+#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+pub struct ManualFrame {
+    pub space: FrameSpace,
+    pub rect_mm: Rect,
+}
+
 /// Ein Foto: Pfad, native Pixelmaße, EXIF-Rotation, Gewicht und Crop-Mittelpunkt.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct Photo {
@@ -196,6 +220,9 @@ pub struct Photo {
     /// Bildmittelpunkt im Rahmen; alte Projekte ohne Feld bleiben zentriert.
     #[serde(default, skip_serializing_if = "CropCenter::is_centered")]
     pub crop_center: CropCenter,
+    /// Optionaler manuell gezogener Rahmen; alte Projekte bleiben automatisch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub manual_frame: Option<ManualFrame>,
 }
 
 /// Helfer für `serde(skip_serializing_if)` — `false` wird nicht geschrieben,
@@ -360,6 +387,7 @@ mod tests {
             weight: Weight::Medium,
             span: false,
             crop_center: CropCenter::default(),
+            manual_frame: None,
         };
         assert!((photo.aspect_ratio() - 0.5).abs() < f64::EPSILON);
 

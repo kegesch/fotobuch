@@ -5,7 +5,7 @@ use std::{path::PathBuf, sync::Arc};
 
 use crate::kernel::{
     layout::LayoutPlan,
-    model::{Book, CropCenter, PhotoId, SectionId, Settings, Weight},
+    model::{Book, CropCenter, ManualFrame, PhotoId, SectionId, Settings, Weight},
 };
 
 /// Dekodiertes Vorschaubild (256 px, RGBA8) aus dem Hintergrundthread.
@@ -116,6 +116,12 @@ pub enum Event {
     CropCenterSet(SectionId, PhotoId, CropCenter),
     /// Bildausschnitt wieder auf die Bildmitte zurücksetzen.
     CropCenterReset(SectionId, PhotoId),
+
+    // frames
+    /// Manuell gezogenen Bildrahmen setzen; die übrigen Fotos bleiben automatisch.
+    FrameSet(SectionId, PhotoId, ManualFrame),
+    /// Manuellen Rahmen entfernen und das Foto wieder automatisch anordnen.
+    FrameReset(SectionId, PhotoId),
 
     // spans
     /// Optionales „über die Seitenmitte spannen" eines Fotos setzen (M4).

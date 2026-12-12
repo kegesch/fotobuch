@@ -24,8 +24,8 @@ use fotobuch::{
         state::AppState,
     },
     slices::{
-        auto, crops, export_cewe, immich, layout, photos, preview, project, sections, settings,
-        spans, weights,
+        auto, crops, export_cewe, frames, immich, layout, photos, preview, project, sections,
+        settings, spans, weights,
     },
 };
 
@@ -219,6 +219,7 @@ impl App {
                 &mut self.photos_ui,
             );
             weights::use_case::handle(&event, &mut self.state, &mut self.events);
+            frames::use_case::handle(&event, &mut self.state, &mut self.events);
             spans::use_case::handle(&event, &mut self.state, &mut self.events);
             crops::use_case::handle(&event, &mut self.state, &mut self.events);
             settings::use_case::handle(&event, &mut self.state, &mut self.events);
@@ -472,6 +473,13 @@ impl eframe::App for App {
                     spans::ui::span_toggle(ui, &self.state, &mut self.events, &self.selected);
                     if let Some((section_id, photo_id)) = &self.selected {
                         crops::ui::options(ui, &self.state, &mut self.events, section_id, photo_id);
+                        frames::ui::options(
+                            ui,
+                            &self.state,
+                            &mut self.events,
+                            section_id,
+                            photo_id,
+                        );
                     }
                 });
             if !open {
@@ -514,7 +522,7 @@ fn board(
             ui.label("Seitenbreite passt sich automatisch dem Fenster an");
         });
         ui.label(
-            "Bilder links per Drag & Drop auf eine Sektion oder Doppelseite ziehen; Bildklick öffnet die Optionen; Ziehen im Bild verschiebt den Ausschnitt",
+            "Bilder links per Drag & Drop auf eine Sektion oder Doppelseite ziehen; Bildklick öffnet die Optionen; Ziehen im Bild verschiebt den Ausschnitt; blaue Griffe verändern Breite/Höhe",
         );
         ui.separator();
 
@@ -595,6 +603,7 @@ fn board(
                                                 left,
                                                 right,
                                                 &page_sections,
+                                                selected.as_ref(),
                                             )
                                         },
                                     );
@@ -607,6 +616,9 @@ fn board(
                                         events.push_back(Event::CropCenterSet(
                                             section_id, photo_id, center,
                                         ));
+                                    }
+                                    if let Some((section_id, photo_id, frame)) = inner.inner.frame {
+                                        events.push_back(Event::FrameSet(section_id, photo_id, frame));
                                     }
                                     if let Some(path) = dropped {
                                         let target = if dropped_on_right {

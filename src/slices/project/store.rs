@@ -58,6 +58,7 @@ mod tests {
                 weight: Weight::Large,
                 span: false,
                 crop_center: CropCenter::default(),
+                manual_frame: None,
             }],
         });
         book
@@ -104,6 +105,37 @@ mod tests {
             json.contains("crop_center"),
             "verschobener Punkt wird gespeichert"
         );
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn roundtrip_preserves_a_manual_frame() {
+        let dir =
+            std::env::temp_dir().join(format!("fotobuch-project-frame-{}", std::process::id()));
+        fs::create_dir_all(&dir).expect("Temp-Verzeichnis anlegbar");
+        let path = dir.join("frame.foto.json");
+        let mut book = sample_book();
+        book.sections[0].photos[0].manual_frame = Some(crate::kernel::model::ManualFrame {
+            space: crate::kernel::model::FrameSpace::Page,
+            rect_mm: crate::kernel::layout::Rect::new(22.0, 22.0, 120.0, 60.0),
+        });
+        save(&book, &path).expect("Speichern funktioniert");
+        let loaded = load(&path).expect("Laden funktioniert");
+        assert_eq!(loaded, book);
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn old_photo_without_manual_frame_loads_as_automatic() {
+        let dir =
+            std::env::temp_dir().join(format!("fotobuch-project-old-frame-{}", std::process::id()));
+        fs::create_dir_all(&dir).expect("Temp-Verzeichnis anlegbar");
+        let path = dir.join("alt.foto.json");
+        let book = sample_book();
+        let json = serde_json::to_string(&book).expect("JSON erzeugbar");
+        fs::write(&path, json).expect("Fixtures schreibbar");
+        let loaded = load(&path).expect("Alte Datei ladbar");
+        assert!(loaded.sections[0].photos[0].manual_frame.is_none());
         fs::remove_dir_all(&dir).ok();
     }
 

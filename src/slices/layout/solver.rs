@@ -1,8 +1,10 @@
-//! Pure Layout-Engine ohne IO: Stufe A = DP-Pagination, Stufe B = bündiges
-//! Zeilen- **oder** Spalten-Layout (Beschluss 2026-12-13).
+//! Pure Layout-Engine ohne IO (Stufe A Pagination, Stufe B Packer).
 //!
-//! Beide Varianten werden mit derselben Kostenfunktion bewertet; die bessere
-//! gewinnt deterministisch (kein RNG, kein GA).
+//! Der Packer zerlegt die Nutzfläche rekursiv in gewichtsproportionale Teile,
+//! probiert dabei jeden Schnittpunkt und beide Achsen und wählt deterministisch
+//! die beste Kombination aus belegter Fläche und Gewichtstreue (kein RNG, kein
+//! GA). Der bisherige zeilen-/spaltenbündige Solver bleibt als Fallback und
+//! als Schätzer für die Pagination erhalten.
 //!
 //! **Orientierung ist hart (Beschluss 2026-12-06):** `frame_aspect_bounds`
 //! (kernel/layout.rs) begrenzt das Rahmen-Seitenverhältnis `f = w/h`. Ein
@@ -22,16 +24,14 @@
 //! Seitenverhältnis" (2026-12-03) ist damit abgelöst: sie erzwang genau die
 //! flachen, invertierten Rahmen aus dem Nutzerbefund vom 2026-12-06.
 //!
-//! Stufe B zerlegt die Nutzfläche in **Zeilen**. Jede Zeile hat eine gemeinsame
-//! Höhe `h`; die Breiten `w_i` füllen die nutzbare Breite exakt und sind
-//! gewichtsproportional, aber auf `[h·lo_i, h·hi_i]` begrenzt (Wasserfüllung
-//! über einen gemeinsamen Skalierungsfaktor λ). Die Zeilenhöhen werden per
-//! Bisektion so bestimmt, dass sie die nutzbare Höhe möglichst exakt füllen,
-//! ohne die AR-Grenzen zu verletzen. Welche Fotos eine Zeile teilen, entscheidet
-//! eine **vollständige Enumeration** aller Zeilen-Partitionen (≤ 128 Fälle bei
-//! ≤ 8 Fotos): bewertet werden Crop-Abweichung, Abweichung vom Gewicht,
-//! Weißanteil und Höhenabweichung — jeweils auf den endgültigen Höhen.
-//! Deterministisch, kein GA/RNG.
+//! Stufe B (seit 2026-12-13) gibt jedem Foto einen **eigenen** Rahmen: Bei
+//! gleichem Seitenverhältnis in einer Zeile klemmte die gemeinsame Höhe früher
+//! alle Breiten auf die AR-Untergrenze — Groß und Mittel wurden exakt gleich
+//! groß (Nutzerbefund `hochzeit.foto.json`, Seite 9). Der Guillotine-Packer
+//! teilt die Fläche nach Gewichten, wählt pro Knoten den Schnitt mit der
+//! besten Kombination aus Flächendeckung und Gewichtstreue und klemmt jeden
+//! Rahmen in die unverändert harten AR-Grenzen. Der klassische Zeilen-/Spalten-
+//! Solver bleibt als Fallback für pathologische Geometrie erhalten.
 //!
 //! Stufe A verteilt die geordneten Fotos als zusammenhängende Blöcke auf die
 //! Einzelblätter und balanciert dabei die **Gewichtssumme** (nicht die
@@ -568,6 +568,277 @@ fn place_solution(
     placed
 }
 
+// ---------------------------------------------------------------------------
+// Experiment 2026-12-13 (ausdrückliche Nutzer-Freigabe): Bündigkeit aufgeweicht
+// ---------------------------------------------------------------------------
+//
+// Der Nutzerbefund am realen Buch (`Downloads/hochzeit.foto.json`, Seite 9 und
+// 17): liegen mehrere Fotos gleicher Orientierung in einer bündigen Zeile/
+// Spalte, klemmt die AR-Höhe am Maximum `W/Σlo`; dort ist `Σ(loᵢ·h) = W`
+// exakt und alle Breiten werden auf die AR-Untergrenze gedrückt — das Gewicht
+// verliert jeden Einfluss (Seite 9: Groß und 2× Mittel alle 82×141 mm).
+//
+// Der neue Packer gibt **jedem Foto einen eigenen Rahmen** (keine gemeinsame
+// Zeilen-/Spaltenhöhe mehr). Er zerlegt die Nutzfläche per Guillotine-Schnitt
+// in gewichtsproportionale Teile, wählt pro Knoten deterministisch die bessere
+// Schnittachse und klemmt jeden Rahmen in die unverändert harten AR-Grenzen.
+// Kein Strecken, kein RNG, kein GA; `LayoutPlan` bleibt der einzige Vertrag.
+// Bei pathologischer Geometrie greift weiterhin der bündige Solver als
+// Fallback (siehe `layout_in_rect`).
+
+/// Einzelnen Rahmen in sein Teilrechteck legen. Das Rahmenverhältnis wird auf
+/// das erlaubte Intervall geklemmt und der Rahmen zentriert — die harten
+/// Regeln (Orientierung, Crop-Kappe) bleiben bestehen, nur die Bündigkeit
+/// entfällt (Nutzerfreigabe 2026-12-13).
+fn fit_in_rect(rect: Rect, aspect: f64, settings: &Settings) -> Rect {
+    let (lo, hi) = frame_aspect_bounds_with_cap(aspect, settings.max_aspect_factor);
+    let lo = lo.max(EPS);
+    let hi = hi.max(lo);
+    let f = (rect.w / rect.h).clamp(lo, hi);
+    let w = rect.w.min(f * rect.h);
+    let h = (w / f).min(rect.h);
+    Rect::new(
+        rect.x + (rect.w - w) / 2.0,
+        rect.y + (rect.h - h) / 2.0,
+        w,
+        h,
+    )
+}
+
+/// Einen Guillotine-Schnitt entlang `vertical` ausführen. `ratio` ist der
+/// Gewichtsanteil der ersten Gruppe; `gap_mm` wird zwischen den Teilen
+/// reserviert, damit die L1-Abstandsregel gilt.
+#[allow(clippy::too_many_arguments)]
+fn pack_axis(
+    first: &[usize],
+    second: &[usize],
+    photos: &[Photo],
+    weights: &[f64],
+    settings: &Settings,
+    rect: Rect,
+    gap: f64,
+    ratio: f64,
+    vertical: bool,
+) -> Vec<(usize, Rect)> {
+    let len = if vertical { rect.w } else { rect.h };
+    let avail = (len - gap).max(EPS);
+    let min_len = settings.min_slot_mm.max(0.0).min(avail / 2.0);
+    let l1 = (avail * ratio).clamp(min_len, (avail - min_len).max(min_len));
+    let l2 = avail - l1;
+    let mut out = Vec::new();
+    if vertical {
+        pack_split(
+            first,
+            photos,
+            weights,
+            settings,
+            Rect::new(rect.x, rect.y, l1, rect.h),
+            gap,
+            &mut out,
+        );
+        pack_split(
+            second,
+            photos,
+            weights,
+            settings,
+            Rect::new(rect.x + l1 + gap, rect.y, l2, rect.h),
+            gap,
+            &mut out,
+        );
+    } else {
+        pack_split(
+            first,
+            photos,
+            weights,
+            settings,
+            Rect::new(rect.x, rect.y, rect.w, l1),
+            gap,
+            &mut out,
+        );
+        pack_split(
+            second,
+            photos,
+            weights,
+            settings,
+            Rect::new(rect.x, rect.y + l1 + gap, rect.w, l2),
+            gap,
+            &mut out,
+        );
+    }
+    out
+}
+
+/// Bewertung eines Guillotine-Schnitts: Qualität, deterministischer
+/// Tie-Break-Schlüssel und die daraus resultierenden Rahmen.
+#[derive(Debug)]
+struct CutCandidate {
+    quality: f64,
+    key: (f64, usize, usize),
+    slots: Vec<(usize, Rect)>,
+}
+
+/// Gewicht des Flächen-Treue-Terms bei der Schnittwahl: ein Schnitt, der die
+/// belegte Fläche maximiert, aber gleichgewichtige Fotos stark verschieden
+/// groß macht, wird benachteiligt (Nutzerbefund Seite 7). 0 = reine Fläche.
+const PACK_WEIGHT_PENALTY: f64 = 0.05;
+/// Zusatzstrafe, wenn ein leichteres Foto einen größeren Rahmen bekommt als
+/// ein schwereres. Die reine Flächenmaximierung wählt sonst Schnitte, bei
+/// denen ein „Mittel" ein „Groß" übertrifft (Seite 7 des Nutzerbuchs).
+const PACK_INVERSION_PENALTY: f64 = 5.0;
+
+/// Rekursive Zerlegung: Alle Schnittpunkte und beide Schnittachsen probieren
+/// und deterministisch die Variante mit der besten Kombination aus belegter
+/// Fläche und Gewichtstreue wählen (Gleichstand ⇒ gewichtsbalancierter
+/// Schnitt, dann die längere Achse). Das ist eine kleine, vollständige
+/// Enumeration — kein RNG, kein GA. Ohne die Schnittpunkt-Suche klemmen
+/// gemischte Aspekte auf ungünstige Teilrechtecke und lassen viel weiß.
+fn pack_split(
+    indices: &[usize],
+    photos: &[Photo],
+    weights: &[f64],
+    settings: &Settings,
+    rect: Rect,
+    gap: f64,
+    out: &mut Vec<(usize, Rect)>,
+) {
+    if indices.len() == 1 {
+        let index = indices[0];
+        out.push((
+            index,
+            fit_in_rect(rect, photos[index].aspect_ratio(), settings),
+        ));
+        return;
+    }
+    let sum: f64 = indices.iter().map(|&i| weights[i]).sum();
+    let area = |slots: &[(usize, Rect)]| slots.iter().map(|(_, r)| r.area()).sum::<f64>();
+    // Abweichung der Rahmenflächen vom Gewichts-Ideal (log-quadratisch).
+    // Gleichgewichtige Fotos möchten gleich groß sein; ein „Klein" darf ein
+    // „Groß" nicht übertreffen. Die harte AR-Kappe begrenzt die Treue, aber
+    // der Term verhindert vermeidbare Schieflagen (Seite 7 des Nutzerbuchs).
+    let deviation = |slots: &[(usize, Rect)]| -> f64 {
+        slots
+            .iter()
+            .map(|&(index, frame)| {
+                let ideal = rect.area() * weights[index] / sum.max(EPS);
+                let d = (frame.area() / ideal.max(EPS)).ln();
+                d * d
+            })
+            .sum::<f64>()
+            / (slots.len() as f64).max(1.0)
+    };
+    let inversion = |slots: &[(usize, Rect)]| -> f64 {
+        let mut penalty = 0.0;
+        for &(heavy, heavy_rect) in slots {
+            for &(light, light_rect) in slots {
+                if weights[heavy] > weights[light] && heavy_rect.area() < light_rect.area() {
+                    let gap = (weights[heavy] - weights[light]) / sum.max(EPS);
+                    penalty += gap * (light_rect.area() / heavy_rect.area().max(EPS)).ln().abs();
+                }
+            }
+        }
+        penalty / (slots.len() as f64).max(1.0)
+    };
+    let score = |slots: &[(usize, Rect)]| {
+        area(slots)
+            - PACK_WEIGHT_PENALTY * rect.area() * deviation(slots).min(1.0)
+            - PACK_INVERSION_PENALTY * rect.area() * inversion(slots).min(1.0)
+    };
+    let mut best: Option<CutCandidate> = None;
+    for cut in 1..indices.len() {
+        let (first, second) = indices.split_at(cut);
+        let ratio = (first.iter().map(|&i| weights[i]).sum::<f64>() / sum.max(EPS)).clamp(0.0, 1.0);
+        let longer = rect.w >= rect.h;
+        for vertical in [longer, !longer] {
+            let slots = pack_axis(
+                first, second, photos, weights, settings, rect, gap, ratio, vertical,
+            );
+            let quality = score(&slots);
+            // Bevorzugt wird die beste Qualität; bei Gleichstand der Schnitt
+            // nahe der Gewichtshälfte, dann die längere Achse, dann der
+            // kleinere Schnitt. Alles deterministisch, ohne Zufall.
+            let key = ((ratio - 0.5).abs(), usize::from(!vertical), cut);
+            if best.as_ref().is_none_or(|current| {
+                quality > current.quality + EPS
+                    || ((quality - current.quality).abs() <= EPS && key < current.key)
+            }) {
+                best = Some(CutCandidate {
+                    quality,
+                    key,
+                    slots,
+                });
+            }
+        }
+    }
+    if let Some(candidate) = best {
+        out.extend(candidate.slots);
+    }
+}
+
+/// Gewichteter Guillotine-Packer mit vollständiger Validierung. `None` ⇒ der
+/// Aufrufer nimmt den bündigen Fallback (robust bei pathologischer Geometrie).
+fn pack_weighted(photos: &[Photo], settings: &Settings, usable: Rect) -> Option<Vec<PlacedPhoto>> {
+    if photos.is_empty() {
+        return Some(Vec::new());
+    }
+    if !usable.is_finite() || usable.w <= EPS || usable.h <= EPS {
+        return None;
+    }
+    let gap = settings.gap_mm.max(0.0);
+    let mut order: Vec<usize> = (0..photos.len()).collect();
+    order.sort_by(|&a, &b| {
+        photos[b]
+            .weight
+            .ratio(settings)
+            .total_cmp(&photos[a].weight.ratio(settings))
+            .then_with(|| a.cmp(&b))
+    });
+    let weights: Vec<f64> = photos
+        .iter()
+        .map(|photo| photo.weight.ratio(settings).max(0.01))
+        .collect();
+    let mut slots = Vec::with_capacity(photos.len());
+    pack_split(&order, photos, &weights, settings, usable, gap, &mut slots);
+    if slots.len() != photos.len() {
+        return None;
+    }
+    for &(index, rect) in &slots {
+        if !rect.is_finite() || rect.w <= EPS || rect.h <= EPS {
+            return None;
+        }
+        let (lo, hi) =
+            frame_aspect_bounds_with_cap(photos[index].aspect_ratio(), settings.max_aspect_factor);
+        let frame = rect.aspect();
+        if frame < lo - EPS || frame > hi + EPS {
+            return None;
+        }
+        if rect.x < usable.x - EPS
+            || rect.y < usable.y - EPS
+            || rect.right() > usable.right() + EPS
+            || rect.bottom() > usable.bottom() + EPS
+        {
+            return None;
+        }
+    }
+    for (first, a) in slots.iter().enumerate() {
+        for b in slots.iter().skip(first + 1) {
+            if frames_conflict(a.1, b.1, gap) {
+                return None;
+            }
+        }
+    }
+    // L1.5: innerhalb der Seite Gewicht fallend, Tie = Originalreihenfolge.
+    slots.sort_by(|&(a, _), &(b, _)| weights[b].total_cmp(&weights[a]).then_with(|| a.cmp(&b)));
+    Some(
+        slots
+            .into_iter()
+            .map(|(index, rect)| PlacedPhoto {
+                photo_id: photos[index].id.clone(),
+                rect_mm: rect,
+            })
+            .collect(),
+    )
+}
+
 /// Ein vollständig angeordnetes Rechteck: weiche Reihenfolge (stabil nach
 /// Gewicht absteigend), dann AR-harte Zeilen-DP und Platzierung. Stufe A und
 /// Stufe B benutzen **dieselbe** Funktion, damit der Füllgrad-Schätzer exakt
@@ -589,6 +860,18 @@ fn layout_in_rect(photos: &[Photo], settings: &Settings, usable: Rect) -> Vec<Pl
     if photos.is_empty() || usable.w <= 0.0 || usable.h <= 0.0 {
         return Vec::new();
     }
+    // Experiment 2026-12-13: gewichteter Packer ohne Bündigkeit zuerst.
+    if let Some(packed) = pack_weighted(photos, settings, usable) {
+        return packed;
+    }
+    // Fallback: der bewährte zeilen-/spaltenbündige Solver (Robustheit bei
+    // pathologischer Geometrie — z. B. wenn ein Rahmen kleiner als gap_mm wird).
+    layout_in_rect_bundig(photos, settings, usable)
+}
+
+/// Klassisches zeilen-/spaltenbündiges Layout. Bleibt der Fallback und wird
+/// zusätzlich vom Pagination-Schätzer benutzt (siehe `estimate_fill`).
+fn layout_in_rect_bundig(photos: &[Photo], settings: &Settings, usable: Rect) -> Vec<PlacedPhoto> {
     let ordered = order_by_weight(photos, settings);
     let geo = Geometry::new(&ordered, settings);
     let solution = solve_rect(&geo, usable);
@@ -1358,6 +1641,64 @@ pub fn solve(book: &Book) -> LayoutPlan {
 /// Zusätzlich gehen Füllgrad und Leerseiten-Strafe ein.
 #[must_use]
 pub fn paginate(section: &Section, settings: &Settings) -> Vec<Vec<usize>> {
+    // Experiment 2026-12-13 (ausdrückliche Nutzer-Freigabe): LPT-Verteilung
+    // ohne zusammenhängende Blöcke wurde getestet und **verworfen**. Sie
+    // mischt chronologisch verschiedene Fotos und senkt den Füllgrad auf
+    // ~70 %, ohne das eigentliche Problem (Gewicht innerhalb einer Seite)
+    // zu lösen. Die bewährte DP mit zusammenhängenden Blöcken bleibt aktiv.
+    paginate_contiguous(section, settings)
+}
+
+/// Verworfenes Experiment: LPT-Verteilung (largest processing time first).
+/// Gewichtssortierte Fotos kommen auf die Seite mit der kleinsten Last;
+/// zusammenhängende Blöcke entfallen. Nur als Test-Dokumentation erhalten.
+#[cfg(test)]
+pub(crate) fn paginate_relaxed(section: &Section, settings: &Settings) -> Vec<Vec<usize>> {
+    let n = section.photos.len();
+    let pages = usize::from(section.pages).max(1);
+    if n == 0 {
+        return vec![Vec::new(); pages];
+    }
+    let mut order: Vec<usize> = (0..n).collect();
+    order.sort_by(|&a, &b| {
+        section.photos[b]
+            .weight
+            .ratio(settings)
+            .total_cmp(&section.photos[a].weight.ratio(settings))
+            .then_with(|| {
+                section.photos[b]
+                    .aspect_ratio()
+                    .total_cmp(&section.photos[a].aspect_ratio())
+            })
+            .then_with(|| a.cmp(&b))
+    });
+    let mut blocks = vec![Vec::new(); pages];
+    let mut loads = vec![0.0_f64; pages];
+    for index in order {
+        let best = (0..pages)
+            .min_by(|&a, &b| {
+                loads[a]
+                    .total_cmp(&loads[b])
+                    .then_with(|| blocks[a].len().cmp(&blocks[b].len()))
+                    .then_with(|| a.cmp(&b))
+            })
+            .unwrap_or(0);
+        if blocks[best].len() >= MAX_PHOTOS_PER_PAGE {
+            continue;
+        }
+        blocks[best].push(index);
+        loads[best] += section.photos[index].weight.ratio(settings).max(0.01);
+    }
+    for block in &mut blocks {
+        block.sort_unstable();
+    }
+    blocks
+}
+
+/// Ursprüngliche Stufe A: DP mit zusammenhängenden Blöcken. Bleibt als
+/// Fallback und für den Vergleich mit dem Experiment erhalten.
+#[must_use]
+fn paginate_contiguous(section: &Section, settings: &Settings) -> Vec<Vec<usize>> {
     let n = section.photos.len();
     let pages = usize::from(section.pages).max(1);
     if n == 0 {
@@ -1453,13 +1794,18 @@ pub fn paginate(section: &Section, settings: &Settings) -> Vec<Vec<usize>> {
     blocks
 }
 
-/// Füllgrad-Schätzer für Stufe A: dieselbe Berechnung wie Stufe B.
+/// Füllgrad-Schätzer für Stufe A. Bewusst das **klassische bündige** Modell:
+/// Das Experiment 2026-12-13 verändert nur die endgültige Geometrie einer
+/// Seite, nicht die Seiten-Einteilung. Würde der Schätzer den neuen Packer
+/// verwenden, verschiebt die DP die Blöcke (im Golden-Fixture wurde dadurch
+/// ein „Mittel"-Photo größer als ein „Groß"-Photo) und die Gewichtsbilanz
+/// der Pagination wird instabil.
 fn estimate_fill(photos: &[Photo], settings: &Settings) -> f64 {
     let usable = usable_rect(settings, 1);
     if usable.area() <= EPS {
         return 0.0;
     }
-    let placed = layout_page(photos, settings, 1);
+    let placed = layout_in_rect_bundig(photos, settings, usable);
     (placed.iter().map(|photo| photo.rect_mm.area()).sum::<f64>() / usable.area()).clamp(0.0, 1.0)
 }
 

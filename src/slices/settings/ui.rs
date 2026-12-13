@@ -87,6 +87,7 @@ pub fn ui(ui: &mut Ui, state: &mut AppState, events: &mut VecDeque<Event>) {
         );
         let cap = sanitize_aspect_cap(settings.max_aspect_factor);
         ui.label(format!("max. {:.0} % Crop", (1.0 - 1.0 / cap) * 100.0));
+        ui.label("(nur Auto-Layout; manuell gezogene Rahmen sind frei)");
         if ui.button("Zurücksetzen").clicked() {
             settings.max_aspect_factor = FRAME_ASPECT_CAP;
         }

@@ -90,7 +90,8 @@ fn invalid_or_wrong_space_frames_are_rejected() {
     let mut events = VecDeque::new();
     for invalid in [
         frame(2.0, 2.0),
-        frame(100.0, 100.0),
+        // Querformatbild (1000x500) mit Hochkant-Rahmen: Orientierung verletzt.
+        frame(50.0, 100.0),
         ManualFrame {
             space: FrameSpace::Spread,
             rect_mm: Rect::new(100.0, 10.0, 100.0, 50.0),

@@ -367,6 +367,16 @@ fn evaluate_partition(
         uppers.push(upper);
         targets.push(target_height(geo, height, row));
     }
+    // Entartete Regionen (z. B. ein schmaler Reststreifen neben einem
+    // manuellen Rahmen) können negative Nettobreiten erzeugen ⇒ Bereich
+    // invertiert. Keine Partition, statt `f64::clamp` zum Paniken zu bringen.
+    if lowers
+        .iter()
+        .zip(&uppers)
+        .any(|(&lower, &upper)| lower > upper + EPS)
+    {
+        return None;
+    }
     let sum_lower: f64 = lowers.iter().sum();
     let sum_upper: f64 = uppers.iter().sum();
     if height < sum_lower - EPS {
@@ -726,9 +736,14 @@ fn layout_around_frames(
     for (region, bucket) in usable_regions.iter().zip(&buckets) {
         placed.extend(layout_in_rect(bucket, settings, *region));
     }
+    // Wichtig (Beschluss 2026-12-13): `min_slot_mm` ist ein *weicher*
+    // Schönheitswert für automatische Rahmen. Ein schmaler Auto-Rahmen darf
+    // niemals zum Total-Fallback führen, der **alle** manuellen Rahmen der
+    // Seite verwirft. AR-Grenzen, Abstand und Überlappung bleiben hart geprüft;
+    // nur die Mindestbreite weicht hier zugunsten der Nutzer-Rahmen zurück.
     if placed.len() != photos.len()
         || placed.iter().any(|area| {
-            area.rect_mm.w < min_region - EPS
+            area.rect_mm.w <= EPS
                 || area.rect_mm.h <= EPS
                 || fixed
                     .iter()
@@ -784,7 +799,6 @@ fn layout_with_fixed_frames(
                 frame.rect_mm,
                 usable,
                 photo.aspect_ratio(),
-                settings.max_aspect_factor,
                 settings.min_slot_mm,
                 None,
             ) {
@@ -1248,7 +1262,6 @@ pub fn solve(book: &Book) -> LayoutPlan {
                         frame.rect_mm,
                         spread_usable_rect(settings),
                         photo.aspect_ratio(),
-                        settings.max_aspect_factor,
                         settings.min_slot_mm,
                         Some(settings.page_width_mm),
                     )

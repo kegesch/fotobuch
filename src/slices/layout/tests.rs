@@ -1107,8 +1107,12 @@ fn manual_resize_changes_the_crop_size_without_stretching() {
     assert_invariants(&book, &plan);
 }
 
+/// Ein sehr großer Nutzer-Rahmen wird seit 2026-12-13 nie mehr verworfen:
+/// die übrigen Fotos bekommen notfalls schmale Rest-Slots, statt den
+/// manuellen Rahmen zugunsten des Auto-Layouts zu opfern. Alle harten
+/// Invarianten (Abstand, AR, Ränder, kein Verlust) bleiben erhalten.
 #[test]
-fn impossible_manual_frame_falls_back_to_auto_without_losing_photos() {
+fn oversized_manual_frame_is_kept_and_all_photos_are_still_placed() {
     let mut book = Book::new();
     book.sections.push(Section {
         id: SectionId::from_literal("s1"),
@@ -1118,14 +1122,85 @@ fn impossible_manual_frame_falls_back_to_auto_without_losing_photos() {
             .map(|index| photo(&format!("p{index}"), 1200, 900, Weight::Medium))
             .collect(),
     });
-    let automatic = solver::solve(&book);
-    book.sections[0].photos[0].manual_frame = Some(page_frame(Rect::new(22.0, 22.0, 166.0, 166.0)));
+    let manual = Rect::new(10.0, 10.0, 190.0, 190.0);
+    book.sections[0].photos[0].manual_frame = Some(page_frame(manual));
     let plan = solver::solve(&book);
-    assert_eq!(
-        plan, automatic,
-        "kein Platz für alle Fotos ⇒ unverändertes Auto-Layout"
-    );
+    let placed = plan.pages[0]
+        .areas
+        .iter()
+        .find(|area| area.photo_id == PhotoId::from_literal("p0"))
+        .expect("manuelles Foto platziert");
+    // Gegenüber der Nutzfläche minimal geklemmt, aber nicht aufgegeben.
+    assert!((placed.rect_mm.w - 178.0).abs() < EPS);
+    assert!((placed.rect_mm.h - 178.0).abs() < EPS);
+    assert_eq!(plan.photo_count(), 4, "kein Foto geht verloren");
     assert_invariants(&book, &plan);
+}
+
+/// Regression 2026-12-13: Zieht man den Rahmen eines Fotos, dürfen die
+/// manuellen Rahmen der übrigen Fotos nicht auf Auto-Größe zurückspringen.
+/// Früher führte ein einziger schmaler Auto-Rahmen (< `min_slot_mm`) zum
+/// Total-Fallback der ganzen Seite — alle Nutzer-Rahmen waren weg.
+#[test]
+fn resizing_one_manual_frame_keeps_all_other_manual_frames() {
+    let mut book = Book::new();
+    book.sections.push(Section {
+        id: SectionId::from_literal("s1"),
+        name: "Manual".to_owned(),
+        pages: 1,
+        photos: (0..8)
+            .map(|index| photo(&format!("p{index}"), 1200, 900, Weight::Medium))
+            .collect(),
+    });
+    let first = Rect::new(25.0, 25.0, 60.0, 45.0);
+    let second = Rect::new(100.0, 100.0, 60.0, 45.0);
+    book.sections[0].photos[0].manual_frame = Some(page_frame(first));
+    book.sections[0].photos[1].manual_frame = Some(page_frame(second));
+
+    let frame_of = |plan: &LayoutPlan, id: &str| -> Option<Rect> {
+        plan.pages[0]
+            .areas
+            .iter()
+            .find(|area| area.photo_id == PhotoId::from_literal(id))
+            .map(|area| area.rect_mm)
+    };
+    let initial = solver::solve(&book);
+    assert_eq!(frame_of(&initial, "p0"), Some(first));
+    assert_eq!(frame_of(&initial, "p1"), Some(second));
+
+    // Ein Zug an p1 darf p0s Rahmen nicht verlieren.
+    let enlarged = Rect::new(100.0, 100.0, 80.0, 60.0);
+    book.sections[0].photos[1].manual_frame = Some(page_frame(enlarged));
+    let changed = solver::solve(&book);
+    assert_eq!(frame_of(&changed, "p0"), Some(first));
+    assert_eq!(frame_of(&changed, "p1"), Some(enlarged));
+    assert_invariants(&book, &changed);
+}
+
+/// Der Settings-Cap gilt ausschließlich für das Auto-Layout. Ein manuell
+/// extrem flach gezogener Rahmen bleibt auch bei Standard-Settings (1,5)
+/// exakt erhalten (Beschluss 2026-12-13, ausdrückliche Nutzer-Freigabe).
+#[test]
+fn manual_frame_is_not_capped_by_the_auto_layout_setting() {
+    let mut book = Book::new();
+    book.sections.push(Section {
+        id: SectionId::from_literal("s1"),
+        name: "Manuell breit".to_owned(),
+        pages: 1,
+        photos: vec![
+            photo("wide", 1200, 900, Weight::Large),
+            photo("other", 1200, 900, Weight::Small),
+        ],
+    });
+    let extreme = Rect::new(25.0, 25.0, 160.0, 30.0);
+    book.sections[0].photos[0].manual_frame = Some(page_frame(extreme));
+    let plan = solver::solve(&book);
+    let placed = plan.pages[0]
+        .areas
+        .iter()
+        .find(|area| area.photo_id == PhotoId::from_literal("wide"))
+        .expect("manuelles Foto platziert");
+    assert_eq!(placed.rect_mm, extreme);
 }
 
 #[test]

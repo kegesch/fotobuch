@@ -92,7 +92,9 @@ Invarianten (pro `LayoutPlan`, als `assert!` im Test):
    Rahmen und darf vom nativen Foto-Seitenverhältnis abweichen — aber **nur**
    innerhalb von `kernel::layout::frame_aspect_bounds_with_cap(a, cap)` mit
    `cap = Settings.max_aspect_factor` (Standard 1,5): kein
-   Orientierungswechsel, höchstens `cap`× flacher/höher (siehe L1.14).
+   Orientierungswechsel, höchstens `cap`× flacher/höher. **Manuell gezogene
+   Rahmen** sind ausgenommen: dort gilt nur die Orientierungsregel
+   (`manual_frame_aspect_bounds`), keine Crop-Kappe (siehe L1.14).
 5. **Weiche Reihenfolge** (Beschluss 2026-12-03, ersetzt „Reihenfolge erhalten"):
    Stufe A liefert zusammenhängende Blöcke ⇒ die **Seitenzuordnung** folgt der Reihenfolge
    in `Section.photos` (Bild weit nach hinten schieben ⇒ andere Seite der Sektion), und
@@ -181,6 +183,15 @@ Zusätzliche, headless geprüfte Invarianten (`kernel/layout.rs`,
     Orientierungsregel bleibt in jedem Fall hart. Geprüft außerdem in
     `assert_frame_aspects` (`slices/layout/tests.rs`), inkl. Property-Tests
     und Band-Seiten. Ein Hochkantbild wird **nie** zum flachen Querstreifen.
+    **Manual-Ausnahme 2026-12-13 (ausdrückliche Nutzer-Freigabe):** Settings-Cap
+    und Kappe gelten ausschließlich für automatisch platzierte Rahmen. Manuell
+    mit den Griffen gezogene Rahmen nutzen `manual_frame_aspect_bounds`: nur die
+    Orientierung bleibt hart, extrem flache/hohe Rahmen sind erlaubt (geprüft in
+    `manual_frame_is_not_capped_by_the_auto_layout_setting`). Der `<cutout>`
+    bleibt auch dort nicht-destruktiv. Beim Neuarrangieren anderer Fotos werden
+    manuell gesetzte Rahmen nie verworfen — ein zu schmaler Auto-Rahmen darf
+    keinen Total-Fallback auslösen
+    (`resizing_one_manual_frame_keeps_all_other_manual_frames`).
 15. **Adaptives Falzbild:** Die Streifenhöhe fällt monoton mit der Zahl der
     Restbilder auf dem Spread: 0 Restbilder ⇒ volle Nutzhöhe, ≥ 6 ⇒ 50 %
     (`1 − 0.5·min(1, N/6)`). Damit gibt es bei zu wenigen Bildern keine langen

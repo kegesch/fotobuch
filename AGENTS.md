@@ -85,22 +85,27 @@ sie wieder manuell. Alte Projekte ohne `embedded_template` laden weiterhin.
   Das Rahmen-Rechteck darf deshalb vom nativen Bild-Seitenverhältnis abweichen; der
   sichtbare Ausschnitt behält das Rahmen-Verhältnis (keine Verzerrung).
   *(Geändert 2026-12-02 nach ausdrücklicher Nutzer-Freigabe; zuvor „kein Cropping".)*
-- ❌ **Kein Orientierungswechsel und kein extremer Crop** (Beschluss 2026-12-06,
-  ausdrückliche Nutzer-Freigabe; Crop-Limit konfigurierbar 2026-12-13,
-  ausdrückliche Nutzer-Freigabe). `kernel::layout::frame_aspect_bounds_with_cap`
-  ist die **einzige Quelle der Wahrheit**: ein Hochkantbild (`a < 1`) bekommt
-  **nie** einen Querformat-Rahmen (`w/h ≤ 1`), ein Querformatbild (`a > 1`) **nie**
-  einen Hochkant-Rahmen (`w/h ≥ 1`); `1.0` (quadratisch) ist die Grenze. Zusätzlich
-  `a/cap ≤ w/h ≤ a·cap` auf **beiden** Seiten, damit keine „sehr flachen",
-  unbrauchbaren Streifen entstehen. `cap` ist `Settings.max_aspect_factor`
-  (Standard `FRAME_ASPECT_CAP = 1.5` ⇒ max. ~1/3 Crop; einstellbar 1,0 … 3,0,
-  ungültige Werte werden auf 1,0 bzw. den Standard geklemmt). `frame_aspect_bounds(a)`
-  bleibt der Standard-Aufruf mit `FRAME_ASPECT_CAP` für Aufrufer ohne Settings.
-  Damit ist die ältere Aussage „Rahmen-Rechteck darf beliebig vom nativen
-  Seitenverhältnis abweichen" **aufgehoben**. Der `<cutout>` bleibt
-  nicht-destruktiv und verschiebbar; `Weight` wirkt als Flächenschlüssel nur noch
-  **weich** innerhalb dieser Grenzen (ersetzt die strikte „Fläche ∝ Gewicht,
-  unabhängig vom Seitenverhältnis" von 2026-12-03). Siehe `docs/VALIDATION.md` L1.14.
+- ❌ **Kein Orientierungswechsel** (Beschluss 2026-12-06, ausdrückliche
+  Nutzer-Freigabe; Crop-Limit konfigurierbar und Manual-Ausnahme 2026-12-13,
+  jeweils ausdrückliche Nutzer-Freigabe). Die Orientierung ist für **alle**
+  Rahmen hart: ein Hochkantbild (`a < 1`) bekommt **nie** einen
+  Querformat-Rahmen (`w/h ≤ 1`), ein Querformatbild (`a > 1`) **nie** einen
+  Hochkant-Rahmen (`w/h ≥ 1`); `1.0` (quadratisch) ist die Grenze.
+  Für das **Auto-Layout** gilt zusätzlich `a/cap ≤ w/h ≤ a·cap` auf **beiden**
+  Seiten (`kernel::layout::frame_aspect_bounds_with_cap`, einzige Quelle der
+  Wahrheit hier). `cap = Settings.max_aspect_factor` (Standard
+  `FRAME_ASPECT_CAP = 1.5` ⇒ max. ~1/3 Crop; einstellbar 1,0 … 3,0, ungültige
+  Werte auf 1,0 bzw. den Standard geklemmt). `frame_aspect_bounds(a)` bleibt
+  der Standard-Aufruf mit `FRAME_ASPECT_CAP` für Aufrufer ohne Settings.
+  Für **manuell gezogene Rahmen** gilt bewusst **keine Crop-Kappe**, nur die
+  Orientierungsregel (`kernel::layout::manual_frame_aspect_bounds`): der
+  Nutzer darf extrem flach/hoch ziehen. Die ältere Aussage „Rahmen-Rechteck
+  darf beliebig vom nativen Seitenverhältnis abweichen" bleibt damit für
+  **manuelle Rahmen** in Kraft, für das Auto-Layout aufgehoben. Der
+  `<cutout>` bleibt in beiden Fällen nicht-destruktiv und verschiebbar;
+  `Weight` wirkt im Auto-Layout als Flächenschlüssel nur **weich** innerhalb
+  dieser Grenzen (ersetzt die strikte „Fläche ∝ Gewicht, unabhängig vom
+  Seitenverhältnis" von 2026-12-03). Siehe `docs/VALIDATION.md` L1.14.
 - ❌ Keine Texte, Überschriften, Hintergründe, Cliparts, Rahmen, Schatten, Masken,
   TextArt oder alternative Layout-Modi.
 - ❌ Kein `.mcf` / `.xmcf`-Legacy-Export, kein PDF-Export, keine QLayout-Interop.
@@ -141,7 +146,7 @@ src/slices/<name>/ ui.rs · use_case.rs · store.rs · mod.rs · tests/
   **ausschließlich** in `slices/export_cewe/page_mapper.rs`.
 - Float-Vergleiche immer mit ε (`clippy::float_cmp = warn`).
 - `Weight`-Ratios: `Large 5.0 / Medium 3.0 / Small 1.0 / Tiny 0.5`, konfigurierbar in `Settings`. Sie wirken als **weicher** Flächenschlüssel, gedeckelt durch `frame_aspect_bounds_with_cap` (Beschluss 2026-12-06 / 2026-12-13).
-- **Auto-Layout (Beschluss 2026-12-13, ausdrückliche Nutzer-Freigabe):** Stufe B prüft pro Rechteck **Zeilen- und Spalten-Partitionen** mit derselben Kostenfunktion und wählt deterministisch die bessere (kein RNG, kein GA). Spalten sind das transponierte Dual: gemeinsame Breite, Höhen wassergefüllt innerhalb der AR-Grenzen, `gap_mm` in beiden Achsen. Bündigkeit heißt jetzt: durchgehende Zeilenlinien **oder** durchgehende Spaltenlinien (L1.6). Orientierung, AR-Cap und nicht-destruktiver `<cutout>` bleiben unverändert.
+- **Auto-Layout (Beschluss 2026-12-13, ausdrückliche Nutzer-Freigabe):** Stufe B prüft pro Rechteck **Zeilen- und Spalten-Partitionen** mit derselben Kostenfunktion und wählt deterministisch die bessere (kein RNG, kein GA). Der `max_aspect_factor` betrifft **nur** das Auto-Layout; manuell gezogene Rahmen haben keine Crop-Kappe und werden beim Neuarrangieren anderer Fotos nie verworfen (ein schmaler Auto-Rahmen darf keinen Total-Fallback auslösen). Spalten sind das transponierte Dual: gemeinsame Breite, Höhen wassergefüllt innerhalb der AR-Grenzen, `gap_mm` in beiden Achsen. Bündigkeit heißt jetzt: durchgehende Zeilenlinien **oder** durchgehende Spaltenlinien (L1.6). Orientierung, AR-Cap und nicht-destruktiver `<cutout>` bleiben unverändert.
 - `gutter_mm` (Innenrand zur Falz) ist ein eigener Wert, nicht identisch mit `margin_mm`.
 - **Doppelseiten (SPEC-08):** `kernel::layout::spread_indices` ist die einzige Quelle der Wahrheit
   für die Paarung. **Seite 1 ist eine einzelne rechte Seite**, danach `(2,3), (4,5), …`; die

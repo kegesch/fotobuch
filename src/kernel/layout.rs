@@ -99,6 +99,30 @@ pub fn frame_aspect_bounds(source_aspect: f64) -> (f64, f64) {
     frame_aspect_bounds_with_cap(source_aspect, FRAME_ASPECT_CAP)
 }
 
+/// AR-Grenzen für **manuell** gezogene Rahmen (Beschluss 2026-12-13,
+/// ausdrückliche Nutzer-Freigabe).
+///
+/// Nur die Orientierungsregel ist hart, es gibt **keine** Crop-Kappe.
+/// `Settings.max_aspect_factor` gilt ausschließlich
+/// für das Auto-Layout; der Nutzer darf einen Rahmen manuell beliebig flach
+/// oder hoch ziehen. Der `<cutout>` bleibt auch dabei nicht-destruktiv und
+/// verschiebbar (SPEC-11/19), die Bilddaten bleiben vollständig.
+///
+/// Quadratische Bilder (`a ≈ 1`) dürfen in beide Richtungen verändert werden.
+#[must_use]
+pub fn manual_frame_aspect_bounds(source_aspect: f64) -> (f64, f64) {
+    if !source_aspect.is_finite() || source_aspect <= f64::EPSILON {
+        return (0.0, f64::INFINITY);
+    }
+    if source_aspect > 1.0 {
+        (1.0, f64::INFINITY)
+    } else if source_aspect < 1.0 {
+        (0.0, 1.0)
+    } else {
+        (0.0, f64::INFINITY)
+    }
+}
+
 /// Klemmt einen konfigurierten Crop-Limit in den gültigen Bereich.
 ///
 /// Werte `< 1.0` sind sinnlos (die Kappe wäre enger als das native Maß) und
@@ -207,17 +231,16 @@ pub const FOLD_CROSSING_EPS_MM: f64 = 1e-6;
 ///
 /// Die gegenüberliegende Kante bleibt Anker. Seiten verändern nur eine
 /// Ausdehnung, Ecken skalieren proportional und halten damit den Crop-Ausschnitt
-/// in seiner Form. `frame_aspect_bounds_with_cap` bleibt hart: extrem flache/hohe
-/// Rahmen und ein Orientierungswechsel sind auch per Drag nicht möglich.
+/// in seiner Form. `manual_frame_aspect_bounds` gilt hier: nur der
+/// Orientierungswechsel ist hart, die Crop-Kappe des Auto-Layouts betrifft
+/// manuelle Züge **nicht** (Beschluss 2026-12-13).
 #[must_use]
-#[allow(clippy::too_many_arguments)]
 pub fn resize_frame(
     start: Rect,
     handle: ResizeHandle,
     pointer: (f64, f64),
     bounds: Rect,
     source_aspect: f64,
-    aspect_cap: f64,
     min_size: f64,
     fold_x: Option<f64>,
 ) -> Rect {
@@ -233,7 +256,7 @@ pub fn resize_frame(
         return start;
     }
     let min_size = min_size.max(f64::EPSILON).min(bounds.w).min(bounds.h);
-    let (lower_aspect, upper_aspect) = frame_aspect_bounds_with_cap(source_aspect, aspect_cap);
+    let (lower_aspect, upper_aspect) = manual_frame_aspect_bounds(source_aspect);
 
     if handle.is_corner() {
         let anchor_x = if handle.moves_left() {
@@ -346,7 +369,6 @@ pub fn fit_frame(
     rect: Rect,
     bounds: Rect,
     source_aspect: f64,
-    aspect_cap: f64,
     min_size: f64,
     fold_x: Option<f64>,
 ) -> Option<Rect> {
@@ -360,19 +382,26 @@ pub fn fit_frame(
         return None;
     }
     let min_size = min_size.max(f64::EPSILON).min(bounds.w).min(bounds.h);
-    let (lower_aspect, upper_aspect) = frame_aspect_bounds_with_cap(source_aspect, aspect_cap);
+    let (lower_aspect, upper_aspect) = manual_frame_aspect_bounds(source_aspect);
     let mut w = rect.w.clamp(min_size, bounds.w);
     let mut h = rect.h.clamp(min_size, bounds.h);
     if w / h < lower_aspect {
-        w = (lower_aspect * h).min(bounds.w);
-        h = (w / upper_aspect)
-            .max(min_size)
-            .min((w / lower_aspect).min(bounds.h));
+        // Lieber die Breite erhöhen; reicht die Seite nicht her, die Höhe
+        // kürzen. Bei `upper = ∞` (Manual-Querformat) wäre die obsolete
+        // Rückrechnung über `w/upper = 0` falsch (Rahmen wurde 20 mm hoch).
+        let needed_w = lower_aspect * h;
+        if needed_w <= bounds.w {
+            w = needed_w.max(min_size);
+        } else {
+            h = (w / lower_aspect).max(min_size).min(bounds.h);
+        }
     } else if w / h > upper_aspect {
-        h = (w / upper_aspect).max(min_size).min(bounds.h);
-        w = (h * lower_aspect)
-            .max(min_size)
-            .min((h * upper_aspect).min(bounds.w));
+        let needed_h = w / upper_aspect;
+        if needed_h <= bounds.h {
+            h = needed_h.max(min_size);
+        } else {
+            w = (h * upper_aspect).max(min_size).min(bounds.w);
+        }
     }
     if w < min_size - f64::EPSILON
         || h < min_size - f64::EPSILON
@@ -668,6 +697,39 @@ mod tests {
     }
 
     #[test]
+    fn manual_frames_have_no_crop_cap_but_keep_the_orientation_rule() {
+        assert_eq!(manual_frame_aspect_bounds(2.0), (1.0, f64::INFINITY));
+        assert_eq!(manual_frame_aspect_bounds(0.5), (0.0, 1.0));
+        let bounds = Rect::new(0.0, 0.0, 600.0, 200.0);
+        let start = Rect::new(10.0, 10.0, 100.0, 50.0);
+        // Querformat darf manuell extrem flach gezogen werden (hier ~9,8:1).
+        let wide = resize_frame(
+            start,
+            ResizeHandle::Right,
+            (500.0, 10.0),
+            bounds,
+            2.0,
+            1.0,
+            None,
+        );
+        assert!(wide.aspect() > 3.0, "manuell gibt es keine 1,5x-Kappe");
+        // Aber nie in die andere Orientierung.
+        let flipped = resize_frame(
+            start,
+            ResizeHandle::Bottom,
+            (10.0, 500.0),
+            bounds,
+            2.0,
+            1.0,
+            None,
+        );
+        assert!(flipped.aspect() >= 1.0 - 1e-9, "Orientierung bleibt hart");
+        let extreme = fit_frame(Rect::new(10.0, 10.0, 300.0, 30.0), bounds, 2.0, 1.0, None)
+            .expect("extremer manueller Rahmen bleibt erhalten");
+        assert!((extreme.aspect() - 10.0).abs() < 1e-9);
+    }
+
+    #[test]
     fn invalid_caps_fall_back_to_strict_or_default() {
         assert!((sanitize_aspect_cap(0.5) - 1.0).abs() < 1e-9);
         assert!((sanitize_aspect_cap(f64::NAN) - FRAME_ASPECT_CAP).abs() < 1e-9);
@@ -772,7 +834,6 @@ mod tests {
             (150.0, 80.0),
             bounds,
             2.0,
-            FRAME_ASPECT_CAP,
             20.0,
             None,
         );
@@ -783,7 +844,7 @@ mod tests {
     }
 
     #[test]
-    fn side_drag_obeys_the_hard_aspect_cap() {
+    fn side_drag_has_no_crop_cap_but_keeps_the_orientation() {
         let start = Rect::new(20.0, 30.0, 100.0, 50.0);
         let bounds = Rect::new(0.0, 0.0, 300.0, 200.0);
         let wide = resize_frame(
@@ -792,22 +853,22 @@ mod tests {
             (1000.0, 30.0),
             bounds,
             2.0,
-            FRAME_ASPECT_CAP,
             20.0,
             None,
         );
-        assert!((wide.aspect() - 3.0).abs() < 1e-9);
+        // Manuell darf ein Querformat beliebig flach werden (hier 280/50).
+        assert!((wide.aspect() - 5.6).abs() < 1e-9);
         let tall = resize_frame(
             start,
             ResizeHandle::Bottom,
             (20.0, 1000.0),
             bounds,
             2.0,
-            FRAME_ASPECT_CAP,
             20.0,
             None,
         );
-        assert!((tall.aspect() - 4.0 / 3.0).abs() < 1e-9);
+        // Aber niemals hochkant werden.
+        assert!((tall.aspect() - 1.0).abs() < 1e-9);
     }
 
     #[test]
@@ -820,7 +881,6 @@ mod tests {
             (180.0, 110.0),
             bounds,
             2.0,
-            FRAME_ASPECT_CAP,
             20.0,
             None,
         );
@@ -832,7 +892,6 @@ mod tests {
             (1000.0, 1000.0),
             bounds,
             2.0,
-            FRAME_ASPECT_CAP,
             20.0,
             None,
         );
@@ -851,7 +910,6 @@ mod tests {
             (500.0, 50.0),
             bounds,
             2.0,
-            FRAME_ASPECT_CAP,
             20.0,
             Some(210.0),
         );
@@ -865,13 +923,14 @@ mod tests {
             Rect::new(-50.0, -50.0, 500.0, 500.0),
             bounds,
             0.5,
-            FRAME_ASPECT_CAP,
             20.0,
             None,
         )
         .expect("portrait frame bleibt auf der Seite");
         assert!(fitted.x >= bounds.x && fitted.y >= bounds.y);
         assert!(fitted.right() <= bounds.right() && fitted.bottom() <= bounds.bottom());
-        assert!(fitted.aspect() <= 0.75 + 1e-9);
+        // Ohne Crop-Kappe darf das manuelle Rahmen-Rechteck quadratisch
+        // werden; die Orientierungsgrenze (≤ 1.0 bei Hochformat) gilt weiter.
+        assert!(fitted.aspect() <= 1.0 + 1e-9);
     }
 }

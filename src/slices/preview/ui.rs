@@ -116,7 +116,6 @@ struct FrameDrag {
     mm_per_px: Vec2,
     bounds_mm: Rect,
     source_aspect: f64,
-    aspect_cap: f64,
     min_size: f64,
     fold_x: Option<f64>,
 }
@@ -133,7 +132,6 @@ impl FrameDrag {
         bounds_mm: Rect,
         bounds_screen: EguiRect,
         source_aspect: f64,
-        aspect_cap: f64,
         min_size: f64,
         fold_x: Option<f64>,
     ) -> Self {
@@ -157,7 +155,6 @@ impl FrameDrag {
             mm_per_px,
             bounds_mm,
             source_aspect,
-            aspect_cap,
             min_size,
             fold_x,
         }
@@ -174,7 +171,6 @@ impl FrameDrag {
             pointer_mm,
             self.bounds_mm,
             self.source_aspect,
-            self.aspect_cap,
             self.min_size,
             self.fold_x,
         )
@@ -448,7 +444,6 @@ struct FrameContext {
     bounds_mm: Rect,
     bounds_screen: EguiRect,
     min_size: f64,
-    aspect_cap: f64,
     fold_x: Option<f64>,
 }
 
@@ -662,7 +657,6 @@ pub fn draw_spread(
             bounds_mm,
             bounds_screen: EguiRect::from_min_size(pages_top, Vec2::new(spread_w, page_size.y)),
             min_size: settings.min_slot_mm.max(1.0),
-            aspect_cap: settings.max_aspect_factor,
             fold_x: Some(settings.page_width_mm),
         };
         let hit = collect_interaction(
@@ -732,7 +726,6 @@ fn collect_interactions(
         bounds_mm,
         bounds_screen: area_rect(settings, bounds_mm, slot),
         min_size: settings.min_slot_mm.max(1.0),
-        aspect_cap: settings.max_aspect_factor,
         fold_x: None,
     };
     for (area_index, area) in page.areas.iter().enumerate() {
@@ -951,7 +944,6 @@ fn collect_frame_handles(
                     context.bounds_mm,
                     context.bounds_screen,
                     source_aspect,
-                    context.aspect_cap,
                     context.min_size,
                     context.fold_x,
                 ));
@@ -1210,7 +1202,6 @@ mod tests {
             bounds,
             EguiRect::from_min_size(Pos2::ZERO, Vec2::new(300.0, 200.0)),
             2.0,
-            crate::kernel::layout::FRAME_ASPECT_CAP,
             20.0,
             None,
         );

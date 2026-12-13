@@ -74,8 +74,9 @@ cargo deny check
 ## L1 — Layout & Preview
 
 Golden-Tests in `tests/layout_goldens.rs` mit **rein deterministischem Solver**
-(vollständige Enumeration aller Zeilen-Partitionen, kein GA, kein RNG, daher kein
-Seed nötig). Snapshots liegen in `validation/fixtures/` und sind diffbar. Nach der
+(vollständige Enumeration aller Zeilen- **und Spalten-Partitionen**, kein GA, kein
+RNG, daher kein Seed nötig). Snapshots liegen in `validation/fixtures/` und sind
+diffbar. Nach der
 Layout-Reform 2026-12-06 wurden `layout_golden.json` und `minimal.data.mcf.xml`
 bewusst neu erzeugt (nur Rahmenkoordinaten/Cutouts, keine Produktfelder).
 
@@ -89,8 +90,9 @@ Invarianten (pro `LayoutPlan`, als `assert!` im Test):
    Seitenverhältnis wie das `rect` (± 1e-6) und liegt vollständig im Bild
    (UV in 0..1). Die Bilddaten bleiben unangetastet; das `rect` beschreibt den
    Rahmen und darf vom nativen Foto-Seitenverhältnis abweichen — aber **nur**
-   innerhalb von `kernel::layout::frame_aspect_bounds(a)`: kein
-   Orientierungswechsel, höchstens 1,5× flacher/höher (siehe L1.14).
+   innerhalb von `kernel::layout::frame_aspect_bounds_with_cap(a, cap)` mit
+   `cap = Settings.max_aspect_factor` (Standard 1,5): kein
+   Orientierungswechsel, höchstens `cap`× flacher/höher (siehe L1.14).
 5. **Weiche Reihenfolge** (Beschluss 2026-12-03, ersetzt „Reihenfolge erhalten"):
    Stufe A liefert zusammenhängende Blöcke ⇒ die **Seitenzuordnung** folgt der Reihenfolge
    in `Section.photos` (Bild weit nach hinten schieben ⇒ andere Seite der Sektion), und
@@ -98,9 +100,13 @@ Invarianten (pro `LayoutPlan`, als `assert!` im Test):
    `photo_id`s **nach Gewicht fallend**; die Ursprungsreihenfolge wirkt nur als Tie-Break
    bei gleichen Gewichten. Feines Verschieben innerhalb einer Seite ändert die Größe nicht.
 6. **Bündigkeit:** Fotos einer Zeile teilen `y`, Höhe und Start-`x`; Zeilen beginnen an der
-   linken Nutzfläche. Damit gibt es durchgehende Zeilenlinien statt versetzter Einzel-Slots.
-   *Ausnahme:* Auf Bild-Blättern (M4, L1.13) beginnen Zeilen an ihrer Region, also auch
-   rechts des mittigen Bildes — nicht zwingend an der linken Nutzfläche.
+   linken Nutzfläche. Alternativ (Beschluss 2026-12-13) teilen Fotos einer **Spalte**
+   `x`, Breite und Start-`y`; Spalten beginnen am oberen Nutzflächenrand. Es gibt also
+   durchgehende Zeilenlinien **oder** durchgehende Spaltenlinien statt versetzter
+   Einzel-Slots. Der Solver wählt pro Seite deterministisch die Variante mit der
+   geringeren Kostenbewertung. *Ausnahme:* Auf Bild-Blättern (M4, L1.13) beginnen die
+   Bänder an ihrer Region, also auch rechts des mittigen Bildes — nicht zwingend an
+   der linken Nutzfläche.
 7. **Gewicht weich, AR hart** (Beschluss 2026-12-06, ersetzt „Gewicht vor
    Reihenfolge" vom 2026-12-03): `Settings.ratios` bleiben der Flächenschlüssel —
    Zeilenhöhe ∝ Gewichtssumme, Rahmenbreite ∝ Einzelgewicht —, werden aber von
@@ -111,6 +117,9 @@ Invarianten (pro `LayoutPlan`, als `assert!` im Test):
    Rahmen. Auf fast quadratischen Blättern kann die Untergrenze `f ≥ 1` mehrere
    Querformatbilder derselben Zeile auf quadratische Rahmen festnageln — die
    kleinen Gewichte sind dann nicht weiter unterscheidbar (akzeptiert, L1.14).
+   Zeilen und Spalten verwenden denselben Gewichtskostenterm (Spalte =
+   transponierte Zeile), es gibt also keinen systematischen
+   Gewichtsnachteil der Spalten.
 8. Jede der `pages` Einzelblätter hat ≥ 1 Area (außer markierte Leerseiten aus dem Padding).
 9. `sum(section.pages) == LayoutPlan.pages.len()`.
 10. **Füllgrad:** Standard-Fixture ≥ 70 % je Seite, Screenshot-Regression ≥ 80 % je Seite,
@@ -156,18 +165,22 @@ Zusätzliche, headless geprüfte Invarianten (`kernel/layout.rs`,
 ### L1.14 — Harte AR-Grenze & adaptives Falzbild (Beschluss 2026-12-06)
 
 14. **Rahmen-Seitenverhältnis:** Für **jedes** `PlacedPhoto.rect_mm` und jeden
-    `SpanPlacement.rect_mm` gilt `frame_aspect_bounds(source_aspect)` aus
-    `kernel/layout.rs`: `a > 1 ⇒ w/h ≥ 1` (nie Hochkant), `a < 1 ⇒ w/h ≤ 1`
-    (nie Querformat), `1.0` = Grenze, zusätzlich `a/1.5 ≤ w/h ≤ a·1.5`.
-    **Korrigiert 2026-12-06:** die Kappe galt vorher nur auf der von `1.0`
-    weg zeigenden Seite; `frame_aspect_bounds(2.0)` erlaubte `f = 1.0`
-    und damit 50 % Crop. Jetzt gilt sie auf **beiden** Seiten ⇒ für jedes
-    `a` ist der sichtbare Bildanteil ≥ `2/3` (Crop ≤ `1/3`), geprüft in
+    `SpanPlacement.rect_mm` gilt `frame_aspect_bounds_with_cap(source_aspect, cap)`
+    aus `kernel/layout.rs` mit `cap = Settings.max_aspect_factor`: `a > 1 ⇒ w/h ≥ 1`
+    (nie Hochkant), `a < 1 ⇒ w/h ≤ 1` (nie Querformat), `1.0` = Grenze, zusätzlich
+    `a/cap ≤ w/h ≤ a·cap` auf **beiden** Seiten. **Standard 1,5** (`FRAME_ASPECT_CAP`)
+    ⇒ sichtbarer Bildanteil ≥ `2/3` (Crop ≤ `1/3`). **Korrigiert 2026-12-06:** die
+    Kappe galt vorher nur auf der von `1.0` weg zeigenden Seite;
+    `frame_aspect_bounds(2.0)` erlaubte `f = 1.0` und damit 50 % Crop. Jetzt gilt sie
+    auf **beiden** Seiten, geprüft in
     `kernel::layout::tests::cap_limits_crop_loss_to_one_third_for_every_aspect`
-    und `aspect_cap_is_enforced_on_both_sides`. Geprüft außerdem in
+    und `aspect_cap_is_enforced_on_both_sides`. **Konfigurierbar 2026-12-13:** der
+    Standard bleibt 1,5; `Settings.max_aspect_factor` ist auf `1.0 … 3.0`
+    begrenzt, alte `*.foto.json` ohne Feld laden als 1,5. Bei `cap = 1` gilt
+    `f = a` exakt (kein Crop), bei `cap = 3` maximal 2/3 Crop — die
+    Orientierungsregel bleibt in jedem Fall hart. Geprüft außerdem in
     `assert_frame_aspects` (`slices/layout/tests.rs`), inkl. Property-Tests
-    und Band-Seiten. Ein Hochkantbild wird **nie** zum flachen Querstreifen;
-    kein Crop über 1,5×.
+    und Band-Seiten. Ein Hochkantbild wird **nie** zum flachen Querstreifen.
 15. **Adaptives Falzbild:** Die Streifenhöhe fällt monoton mit der Zahl der
     Restbilder auf dem Spread: 0 Restbilder ⇒ volle Nutzhöhe, ≥ 6 ⇒ 50 %
     (`1 − 0.5·min(1, N/6)`). Damit gibt es bei zu wenigen Bildern keine langen
@@ -198,13 +211,16 @@ es gibt kein gemeinsames Minimum ohne Gewichtung, deshalb ein Sweep statt einer
 einzelnen „Wahrheitszahl".
 
 17. **Explizite Schranken** (`tests/layout_goldens.rs::golden_metrics_stay_within_explicit_bounds`):
-    gemessener Stand **nach** der Kernel-Korrektur 2026-12-06: `frei = 0.0584`,
-    `crop = 0.3056` (gewichtet `0.2857`), `max = 0.3333`, `fitness = 0.3666`.
-    Vorher: `0.0565 / 0.3482 / 0.3168 / 0.5000 / 0.3900`. Obergrenzen:
+    gemessener Stand **nach** der Spaltenvariante (2026-12-13): `frei = 0.0565`,
+    `crop = 0.2737` (gewichtet `0.2530`), `max = 0.3333`, `fitness = 0.3324`.
+    Vorher (Zeilen-only, 2026-12-06): `0.0584 / 0.3056 / 0.2857 / 0.3333 / 0.3666`.
+    Der Snapshot wurde **bewusst** aktualisiert, weil alle Ziele besser sind
+    (streng besser bei Crop und Fitness) — nicht bloß kosmetisch. Obergrenzen:
     `frei ≤ 0.08`, gewichteter `crop ≤ 0.31`, `max ≤ 0.34`,
     `fitness ≤ 0.39`, `order_deviation ≤ 0.01`. Zusätzlich muss die aus
     `frame_aspect_bounds` berechnete Kappe **exakt** der dokumentierten
-    `1 − 1/CAP` entsprechen.
+    `1 − 1/CAP` entsprechen (Golden läuft mit dem Standard-Cap 1,5; bei
+    konfiguriertem `cap` gilt entsprechend `1 − 1/cap`, L1.14).
 18. **Pareto-Sweep** (`pareto_sweep_shows_the_free_area_crop_tradeoff`): 28
     Konfigurationen über `gap_mm`, `ratios`, Blattbreite und Belegungsdichte
     liefern ≥ 2 nicht-dominierte Punkte (gemessen: 3). Die Ziele bleiben

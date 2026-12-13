@@ -96,24 +96,45 @@ pub const FRAME_ASPECT_CAP: f64 = 1.5;
 /// `export_cewe` lesen dieselben `rect_mm`; die Grenze gilt für jeden Rahmen.
 #[must_use]
 pub fn frame_aspect_bounds(source_aspect: f64) -> (f64, f64) {
+    frame_aspect_bounds_with_cap(source_aspect, FRAME_ASPECT_CAP)
+}
+
+/// Klemmt einen konfigurierten Crop-Limit in den gültigen Bereich.
+///
+/// Werte `< 1.0` sind sinnlos (die Kappe wäre enger als das native Maß) und
+/// werden auf `1.0` geklemmt — das ist die strengste zulässige Einstellung
+/// (kein Crop). Nicht-endliche Werte (`NaN`, `Infinity`) fallen auf den
+/// dokumentierten Standard `FRAME_ASPECT_CAP` zurück.
+#[must_use]
+pub const fn sanitize_aspect_cap(cap: f64) -> f64 {
+    if cap.is_finite() {
+        cap.max(1.0)
+    } else {
+        FRAME_ASPECT_CAP
+    }
+}
+
+/// Wie `frame_aspect_bounds`, aber mit frei wählbarem Crop-Limit `cap`.
+///
+/// `cap` wird über [`sanitize_aspect_cap`] bereinigt; danach gelten exakt
+/// dieselben zwei harten Regeln: kein Orientierungswechsel (`1.0`-Grenze) und
+/// die Kappe `a / cap ≤ f ≤ a · cap` auf **beiden** Seiten. Die Kappe darf
+/// niemals durch die Orientierungsregel aufgehoben werden (Dokumentation
+/// oberhalb). Bei `cap = 1.0` ist `f = a` exakt, bei höheren Werten wächst der
+/// maximal mögliche Crop auf `1 - 1/cap`.
+#[must_use]
+pub fn frame_aspect_bounds_with_cap(source_aspect: f64, cap: f64) -> (f64, f64) {
     let a = if source_aspect.is_finite() && source_aspect > f64::EPSILON {
         source_aspect
     } else {
         1.0
     };
+    let cap = sanitize_aspect_cap(cap);
     // `max`/`min` mit 1.0 = Orientierungsregel; der andere Operand = Kappe.
     // Die Kappe muss auf BEIDEN Seiten wirken, sonst kippt sie bei extremen
     // Aspekten zur 1.0-Grenze hin weg (siehe Dokumentation oben).
-    let lower = if a > 1.0 {
-        (a / FRAME_ASPECT_CAP).max(1.0)
-    } else {
-        a / FRAME_ASPECT_CAP
-    };
-    let upper = if a < 1.0 {
-        (a * FRAME_ASPECT_CAP).min(1.0)
-    } else {
-        a * FRAME_ASPECT_CAP
-    };
+    let lower = if a > 1.0 { (a / cap).max(1.0) } else { a / cap };
+    let upper = if a < 1.0 { (a * cap).min(1.0) } else { a * cap };
     (lower, upper)
 }
 
@@ -186,15 +207,17 @@ pub const FOLD_CROSSING_EPS_MM: f64 = 1e-6;
 ///
 /// Die gegenüberliegende Kante bleibt Anker. Seiten verändern nur eine
 /// Ausdehnung, Ecken skalieren proportional und halten damit den Crop-Ausschnitt
-/// in seiner Form. `frame_aspect_bounds` bleibt hart: extrem flache/hohe Rahmen
-/// und ein Orientierungswechsel sind auch per Drag nicht möglich.
+/// in seiner Form. `frame_aspect_bounds_with_cap` bleibt hart: extrem flache/hohe
+/// Rahmen und ein Orientierungswechsel sind auch per Drag nicht möglich.
 #[must_use]
+#[allow(clippy::too_many_arguments)]
 pub fn resize_frame(
     start: Rect,
     handle: ResizeHandle,
     pointer: (f64, f64),
     bounds: Rect,
     source_aspect: f64,
+    aspect_cap: f64,
     min_size: f64,
     fold_x: Option<f64>,
 ) -> Rect {
@@ -210,7 +233,7 @@ pub fn resize_frame(
         return start;
     }
     let min_size = min_size.max(f64::EPSILON).min(bounds.w).min(bounds.h);
-    let (lower_aspect, upper_aspect) = frame_aspect_bounds(source_aspect);
+    let (lower_aspect, upper_aspect) = frame_aspect_bounds_with_cap(source_aspect, aspect_cap);
 
     if handle.is_corner() {
         let anchor_x = if handle.moves_left() {
@@ -323,6 +346,7 @@ pub fn fit_frame(
     rect: Rect,
     bounds: Rect,
     source_aspect: f64,
+    aspect_cap: f64,
     min_size: f64,
     fold_x: Option<f64>,
 ) -> Option<Rect> {
@@ -336,7 +360,7 @@ pub fn fit_frame(
         return None;
     }
     let min_size = min_size.max(f64::EPSILON).min(bounds.w).min(bounds.h);
-    let (lower_aspect, upper_aspect) = frame_aspect_bounds(source_aspect);
+    let (lower_aspect, upper_aspect) = frame_aspect_bounds_with_cap(source_aspect, aspect_cap);
     let mut w = rect.w.clamp(min_size, bounds.w);
     let mut h = rect.h.clamp(min_size, bounds.h);
     if w / h < lower_aspect {
@@ -598,6 +622,67 @@ mod tests {
     }
 
     #[test]
+    fn cap_one_forces_the_native_aspect_without_crop() {
+        for a in [0.5, 1.0, 4.0 / 3.0, 2.0] {
+            let (lo, hi) = frame_aspect_bounds_with_cap(a, 1.0);
+            assert!((lo - a).abs() < 1e-9 && (hi - a).abs() < 1e-9);
+        }
+    }
+
+    #[test]
+    fn default_cap_matches_the_plain_function() {
+        for a in [0.25, 0.5, 0.9, 1.0, 4.0 / 3.0, 2.0, 3.0, 8.0] {
+            assert_eq!(frame_aspect_bounds(a), frame_aspect_bounds_with_cap(a, 1.5));
+        }
+    }
+
+    #[test]
+    fn larger_cap_widens_the_interval_but_not_the_orientation() {
+        let (lo, hi) = frame_aspect_bounds_with_cap(2.0, 3.0);
+        // Querformat: die 1.0-Orientierungsgrenze schneidet die Kappe ab.
+        assert!((lo - 1.0).abs() < 1e-9);
+        assert!((hi - 6.0).abs() < 1e-9);
+        let (lo, hi) = frame_aspect_bounds_with_cap(0.5, 3.0);
+        assert!((lo - 0.5 / 3.0).abs() < 1e-9);
+        // Hochkant bleibt Hochkant: die 1.0-Grenze schneidet die Kappe ab.
+        assert!((hi - 1.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn configurable_cap_limits_crop_on_both_sides_for_every_aspect() {
+        for cap in [1.0, 1.5, 2.0, 3.0] {
+            for a in [0.25, 0.5, 0.9, 1.0, 1.1, 4.0 / 3.0, 2.0, 3.0, 8.0] {
+                let (lo, hi) = frame_aspect_bounds_with_cap(a, cap);
+                assert!(lo <= hi, "leeres Intervall bei a={a}, cap={cap}");
+                let visible = |f: f64| (f / a).min(a / f);
+                assert!(
+                    visible(lo) >= 1.0 / cap - 1e-9,
+                    "a={a}, cap={cap}: untere Grenze {lo} schneidet zu viel weg"
+                );
+                assert!(
+                    visible(hi) >= 1.0 / cap - 1e-9,
+                    "a={a}, cap={cap}: obere Grenze {hi} schneidet zu viel weg"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn invalid_caps_fall_back_to_strict_or_default() {
+        assert!((sanitize_aspect_cap(0.5) - 1.0).abs() < 1e-9);
+        assert!((sanitize_aspect_cap(f64::NAN) - FRAME_ASPECT_CAP).abs() < 1e-9);
+        assert!((sanitize_aspect_cap(f64::INFINITY) - FRAME_ASPECT_CAP).abs() < 1e-9);
+        assert_eq!(
+            frame_aspect_bounds_with_cap(2.0, 0.5),
+            frame_aspect_bounds_with_cap(2.0, 1.0)
+        );
+        assert_eq!(
+            frame_aspect_bounds_with_cap(2.0, f64::NAN),
+            frame_aspect_bounds(2.0)
+        );
+    }
+
+    #[test]
     fn crop_is_identity_for_matching_aspect() {
         let uv = cover_crop_uv(Rect::new(0.0, 0.0, 40.0, 30.0), 4.0 / 3.0);
         assert!((uv.x).abs() < 1e-9 && (uv.y).abs() < 1e-9);
@@ -687,6 +772,7 @@ mod tests {
             (150.0, 80.0),
             bounds,
             2.0,
+            FRAME_ASPECT_CAP,
             20.0,
             None,
         );
@@ -706,6 +792,7 @@ mod tests {
             (1000.0, 30.0),
             bounds,
             2.0,
+            FRAME_ASPECT_CAP,
             20.0,
             None,
         );
@@ -716,6 +803,7 @@ mod tests {
             (20.0, 1000.0),
             bounds,
             2.0,
+            FRAME_ASPECT_CAP,
             20.0,
             None,
         );
@@ -732,6 +820,7 @@ mod tests {
             (180.0, 110.0),
             bounds,
             2.0,
+            FRAME_ASPECT_CAP,
             20.0,
             None,
         );
@@ -743,6 +832,7 @@ mod tests {
             (1000.0, 1000.0),
             bounds,
             2.0,
+            FRAME_ASPECT_CAP,
             20.0,
             None,
         );
@@ -761,6 +851,7 @@ mod tests {
             (500.0, 50.0),
             bounds,
             2.0,
+            FRAME_ASPECT_CAP,
             20.0,
             Some(210.0),
         );
@@ -774,6 +865,7 @@ mod tests {
             Rect::new(-50.0, -50.0, 500.0, 500.0),
             bounds,
             0.5,
+            FRAME_ASPECT_CAP,
             20.0,
             None,
         )

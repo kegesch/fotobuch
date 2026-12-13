@@ -182,6 +182,57 @@ mod tests {
     }
 
     #[test]
+    fn roundtrip_preserves_a_custom_crop_limit() {
+        let dir = std::env::temp_dir().join(format!("fotobuch-crop-limit-{}", std::process::id()));
+        fs::create_dir_all(&dir).expect("Temp-Verzeichnis anlegbar");
+        let path = dir.join("limit.foto.json");
+        let mut book = sample_book();
+        book.settings.max_aspect_factor = 2.25;
+        save(&book, &path).expect("Speichern funktioniert");
+        let loaded = load(&path).expect("Laden funktioniert");
+        assert_eq!(loaded, book);
+        let json = fs::read_to_string(&path).expect("JSON lesbar");
+        assert!(
+            json.contains("max_aspect_factor"),
+            "nicht-standard Crop-Limit wird gespeichert"
+        );
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn default_crop_limit_stays_compact_and_old_projects_load_with_default() {
+        let dir =
+            std::env::temp_dir().join(format!("fotobuch-default-limit-{}", std::process::id()));
+        fs::create_dir_all(&dir).expect("Temp-Verzeichnis anlegbar");
+        let path = dir.join("default.foto.json");
+        let book = sample_book();
+        save(&book, &path).expect("Speichern funktioniert");
+        let json = fs::read_to_string(&path).expect("JSON lesbar");
+        assert!(
+            !json.contains("max_aspect_factor"),
+            "Standard 1,5 wird nicht serialisiert"
+        );
+        let loaded = load(&path).expect("Standard-Projekt ladbar");
+        assert!(
+            (loaded.settings.max_aspect_factor - crate::kernel::layout::FRAME_ASPECT_CAP).abs()
+                < f64::EPSILON
+        );
+
+        // Alte Datei ohne das neue Feld ⇒ `#[serde(default)]` liefert 1,5.
+        fs::write(
+            &path,
+            r#"{"version":1,"template":null,"settings":{"gap_mm":4.0,"margin_mm":10.0,"gutter_mm":12.0,"min_slot_mm":20.0,"page_width_mm":210.0,"page_height_mm":210.0,"ratios":[5.0,3.0,1.0,0.5]},"sections":[]}"#,
+        )
+        .expect("Fixtures schreibbar");
+        let loaded = load(&path).expect("Alte Datei ladbar");
+        assert!(
+            (loaded.settings.max_aspect_factor - crate::kernel::layout::FRAME_ASPECT_CAP).abs()
+                < f64::EPSILON
+        );
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
     fn old_project_without_span_field_still_loads() {
         let dir = std::env::temp_dir().join(format!("fotobuch-old-{}", std::process::id()));
         fs::create_dir_all(&dir).expect("Temp-Verzeichnis anlegbar");

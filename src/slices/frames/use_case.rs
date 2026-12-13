@@ -4,7 +4,7 @@ use std::collections::VecDeque;
 
 use crate::kernel::{
     events::Event,
-    layout::{frame_aspect_bounds, Rect},
+    layout::{frame_aspect_bounds_with_cap, Rect},
     model::{FrameSpace, ManualFrame},
     state::AppState,
 };
@@ -15,6 +15,7 @@ pub fn handle(event: &Event, state: &mut AppState, events: &mut VecDeque<Event>)
     match event {
         Event::FrameSet(section_id, photo_id, frame) => {
             let min_slot = state.book.settings.min_slot_mm;
+            let aspect_cap = state.book.settings.max_aspect_factor;
             let Some(photo) = state.book.section_mut(section_id).and_then(|section| {
                 section
                     .photos
@@ -23,7 +24,13 @@ pub fn handle(event: &Event, state: &mut AppState, events: &mut VecDeque<Event>)
             }) else {
                 return true;
             };
-            if !valid_for_photo(frame, photo.aspect_ratio(), photo.span, min_slot) {
+            if !valid_for_photo(
+                frame,
+                photo.aspect_ratio(),
+                photo.span,
+                min_slot,
+                aspect_cap,
+            ) {
                 events.push_back(crate::kernel::events::Event::Notify(
                     "Rahmen verletzt die zulässige Bildgröße oder das Seitenverhältnis".to_owned(),
                 ));
@@ -78,7 +85,13 @@ pub fn handle(event: &Event, state: &mut AppState, events: &mut VecDeque<Event>)
     }
 }
 
-fn valid_for_photo(frame: &ManualFrame, source_aspect: f64, is_span: bool, min_slot: f64) -> bool {
+fn valid_for_photo(
+    frame: &ManualFrame,
+    source_aspect: f64,
+    is_span: bool,
+    min_slot: f64,
+    aspect_cap: f64,
+) -> bool {
     let expected_space = if is_span {
         FrameSpace::Spread
     } else {
@@ -92,6 +105,6 @@ fn valid_for_photo(frame: &ManualFrame, source_aspect: f64, is_span: bool, min_s
     if rect.w < min_size || rect.h < min_size {
         return false;
     }
-    let (lower, upper) = frame_aspect_bounds(source_aspect);
+    let (lower, upper) = frame_aspect_bounds_with_cap(source_aspect, aspect_cap);
     rect.aspect() >= lower - f64::EPSILON && rect.aspect() <= upper + f64::EPSILON
 }

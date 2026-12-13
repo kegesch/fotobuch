@@ -9,7 +9,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
-use crate::kernel::layout::Rect;
+use crate::kernel::layout::{Rect, FRAME_ASPECT_CAP};
 
 /// Aktuelle Version des `*.foto.json`-Projektdateiformats.
 pub const PROJECT_FORMAT_VERSION: u8 = 1;
@@ -271,6 +271,19 @@ impl Section {
     }
 }
 
+/// Standardwert für `Settings.max_aspect_factor` (alte Projekte laden damit).
+const fn default_max_aspect_factor() -> f64 {
+    FRAME_ASPECT_CAP
+}
+
+/// Ist das Crop-Limit der Standard? Dann wird es nicht serialisiert, damit
+/// neue Projekte genauso kompakt bleiben wie bisherige. Serde verlangt für
+/// `skip_serializing_if` zwingend die Signatur `fn(&f64) -> bool`.
+#[allow(clippy::trivially_copy_pass_by_ref)]
+fn is_default_max_aspect_factor(value: &f64) -> bool {
+    (*value - FRAME_ASPECT_CAP).abs() < f64::EPSILON
+}
+
 /// Layout- und Ausgabe-Einstellungen. Alle Längen in mm.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct Settings {
@@ -281,6 +294,15 @@ pub struct Settings {
     pub page_width_mm: f64,
     pub page_height_mm: f64,
     pub ratios: [f64; 4],
+    /// Crop-Limit: maximal erlaubte Abweichung des Rahmen-Seitenverhältnisses
+    /// vom nativen Bild (`a/cap ≤ f ≤ a·cap`, Orientierungsregel bleibt hart).
+    /// `1,0` = kein Crop, Standard `1,5` ≈ max. 1/3 Crop. Das Feld ist
+    /// rückwärtskompatibel: alte `*.foto.json` laden als `FRAME_ASPECT_CAP`.
+    #[serde(
+        default = "default_max_aspect_factor",
+        skip_serializing_if = "is_default_max_aspect_factor"
+    )]
+    pub max_aspect_factor: f64,
 }
 
 impl Default for Settings {
@@ -296,6 +318,7 @@ impl Default for Settings {
             page_width_mm: 210.0,
             page_height_mm: 210.0,
             ratios: [5.0, 3.0, 1.0, 0.5],
+            max_aspect_factor: FRAME_ASPECT_CAP,
         }
     }
 }

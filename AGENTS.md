@@ -86,12 +86,16 @@ sie wieder manuell. Alte Projekte ohne `embedded_template` laden weiterhin.
   sichtbare Ausschnitt behält das Rahmen-Verhältnis (keine Verzerrung).
   *(Geändert 2026-12-02 nach ausdrücklicher Nutzer-Freigabe; zuvor „kein Cropping".)*
 - ❌ **Kein Orientierungswechsel und kein extremer Crop** (Beschluss 2026-12-06,
-  ausdrückliche Nutzer-Freigabe). `kernel::layout::frame_aspect_bounds` ist die
-  **einzige Quelle der Wahrheit**: ein Hochkantbild (`a < 1`) bekommt **nie** einen
-  Querformat-Rahmen (`w/h ≤ 1`), ein Querformatbild (`a > 1`) **nie** einen
-  Hochkant-Rahmen (`w/h ≥ 1`); `1.0` (quadratisch) ist die Grenze. Zusätzlich
-  `a/1.5 ≤ w/h ≤ a·1.5` — ein Rahmen wird höchstens 1,5× flacher bzw. höher als
-  das Original, damit keine „sehr flachen", unbrauchbaren Streifen entstehen.
+  ausdrückliche Nutzer-Freigabe; Crop-Limit konfigurierbar 2026-12-13,
+  ausdrückliche Nutzer-Freigabe). `kernel::layout::frame_aspect_bounds_with_cap`
+  ist die **einzige Quelle der Wahrheit**: ein Hochkantbild (`a < 1`) bekommt
+  **nie** einen Querformat-Rahmen (`w/h ≤ 1`), ein Querformatbild (`a > 1`) **nie**
+  einen Hochkant-Rahmen (`w/h ≥ 1`); `1.0` (quadratisch) ist die Grenze. Zusätzlich
+  `a/cap ≤ w/h ≤ a·cap` auf **beiden** Seiten, damit keine „sehr flachen",
+  unbrauchbaren Streifen entstehen. `cap` ist `Settings.max_aspect_factor`
+  (Standard `FRAME_ASPECT_CAP = 1.5` ⇒ max. ~1/3 Crop; einstellbar 1,0 … 3,0,
+  ungültige Werte werden auf 1,0 bzw. den Standard geklemmt). `frame_aspect_bounds(a)`
+  bleibt der Standard-Aufruf mit `FRAME_ASPECT_CAP` für Aufrufer ohne Settings.
   Damit ist die ältere Aussage „Rahmen-Rechteck darf beliebig vom nativen
   Seitenverhältnis abweichen" **aufgehoben**. Der `<cutout>` bleibt
   nicht-destruktiv und verschiebbar; `Weight` wirkt als Flächenschlüssel nur noch
@@ -136,7 +140,8 @@ src/slices/<name>/ ui.rs · use_case.rs · store.rs · mod.rs · tests/
 - **Domain rechnet in mm (`f64`)**. Die Umrechnung `× 10` in 0,1-mm-CEWE-Einheiten passiert
   **ausschließlich** in `slices/export_cewe/page_mapper.rs`.
 - Float-Vergleiche immer mit ε (`clippy::float_cmp = warn`).
-- `Weight`-Ratios: `Large 5.0 / Medium 3.0 / Small 1.0 / Tiny 0.5`, konfigurierbar in `Settings`. Sie wirken als **weicher** Flächenschlüssel, gedeckelt durch `frame_aspect_bounds` (Beschluss 2026-12-06).
+- `Weight`-Ratios: `Large 5.0 / Medium 3.0 / Small 1.0 / Tiny 0.5`, konfigurierbar in `Settings`. Sie wirken als **weicher** Flächenschlüssel, gedeckelt durch `frame_aspect_bounds_with_cap` (Beschluss 2026-12-06 / 2026-12-13).
+- **Auto-Layout (Beschluss 2026-12-13, ausdrückliche Nutzer-Freigabe):** Stufe B prüft pro Rechteck **Zeilen- und Spalten-Partitionen** mit derselben Kostenfunktion und wählt deterministisch die bessere (kein RNG, kein GA). Spalten sind das transponierte Dual: gemeinsame Breite, Höhen wassergefüllt innerhalb der AR-Grenzen, `gap_mm` in beiden Achsen. Bündigkeit heißt jetzt: durchgehende Zeilenlinien **oder** durchgehende Spaltenlinien (L1.6). Orientierung, AR-Cap und nicht-destruktiver `<cutout>` bleiben unverändert.
 - `gutter_mm` (Innenrand zur Falz) ist ein eigener Wert, nicht identisch mit `margin_mm`.
 - **Doppelseiten (SPEC-08):** `kernel::layout::spread_indices` ist die einzige Quelle der Wahrheit
   für die Paarung. **Seite 1 ist eine einzelne rechte Seite**, danach `(2,3), (4,5), …`; die

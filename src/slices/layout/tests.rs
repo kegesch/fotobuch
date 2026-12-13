@@ -6,7 +6,7 @@
 use crate::{
     kernel::{
         layout::{
-            cover_crop_uv, frame_aspect_bounds, spread_indices, LayoutPlan, PageLayout,
+            cover_crop_uv, frame_aspect_bounds_with_cap, spread_indices, LayoutPlan, PageLayout,
             PlacedPhoto, Rect,
         },
         model::{
@@ -59,6 +59,30 @@ fn span_photo(id: &str, w: u32, h: u32, weight: Weight) -> Photo {
     }
 }
 
+/// Gruppiert Areas nach gemeinsamer Startkante: Zeilen an `y`, Spalten an `x`.
+fn tight_groups(areas: &[PlacedPhoto], rows: bool) -> Vec<Vec<&PlacedPhoto>> {
+    let start_of = |area: &PlacedPhoto| {
+        if rows {
+            area.rect_mm.y
+        } else {
+            area.rect_mm.x
+        }
+    };
+    let mut groups: Vec<Vec<&PlacedPhoto>> = Vec::new();
+    for area in areas {
+        let start = start_of(area);
+        match groups.iter().position(|group| {
+            group
+                .first()
+                .is_some_and(|first| (start_of(first) - start).abs() < EPS)
+        }) {
+            Some(index) => groups[index].push(area),
+            None => groups.push(vec![area]),
+        }
+    }
+    groups
+}
+
 /// Harte AR-Regel (Beschluss 2026-12-06): kein Orientierungswechsel, Crop
 /// höchstens 1,5× über das native Maß. Gilt für **alle** Rahmen inkl. Streifen.
 fn photo_of<'a>(book: &'a Book, id: &PhotoId) -> &'a Photo {
@@ -73,7 +97,10 @@ fn assert_frame_aspects(book: &Book, plan: &LayoutPlan) {
     for page in &plan.pages {
         for area in &page.areas {
             let source = photo_of(book, &area.photo_id);
-            let (lower, upper) = frame_aspect_bounds(source.aspect_ratio());
+            let (lower, upper) = frame_aspect_bounds_with_cap(
+                source.aspect_ratio(),
+                book.settings.max_aspect_factor,
+            );
             let frame = area.rect_mm.aspect();
             assert!(
                 frame >= lower - EPS && frame <= upper + EPS,
@@ -86,7 +113,8 @@ fn assert_frame_aspects(book: &Book, plan: &LayoutPlan) {
     }
     for span in &plan.spans {
         let source = photo_of(book, &span.photo_id);
-        let (lower, upper) = frame_aspect_bounds(source.aspect_ratio());
+        let (lower, upper) =
+            frame_aspect_bounds_with_cap(source.aspect_ratio(), book.settings.max_aspect_factor);
         let frame = span.rect_mm.aspect();
         assert!(
             frame >= lower - EPS && frame <= upper + EPS,
@@ -209,10 +237,12 @@ fn assert_invariants(book: &Book, plan: &LayoutPlan) {
         );
     }
 
-    // Bündigkeit: Fotos einer Zeile teilen y, Höhe und Start-x. Zeilen selbst
-    // sind durch die generische Abstandsprüfung oben mit mindestens gap_mm
-    // getrennt. Die Flächenproportionalität nach Gewicht prüft L1.7 separat.
-    // Ein manueller Rahmen bewusst durchbricht diese Auto-Layout-Invariante.
+    // Bündigkeit (L1.6, Beschluss 2026-12-13): Fotos einer Zeile teilen y,
+    // Höhe und Start-x **oder** Fotos einer Spalte teilen x, Breite und
+    // Start-y. Der Solver wählt pro Seite eine der beiden Varianten; die
+    // Bänder (M4) und manuelle Rahmen sind bewusst ausgenommen. Zeilen/
+    // Spalten selbst sind durch die generische Abstandsprüfung oben mit
+    // mindestens gap_mm getrennt. L1.7 prüft die Flächenproportionalität.
     let has_manual_frame = book
         .sections
         .iter()
@@ -224,31 +254,25 @@ fn assert_invariants(book: &Book, plan: &LayoutPlan) {
                 continue;
             }
             let usable = solver::usable_rect(&book.settings, page.page_index);
-            let mut rows: Vec<Vec<&PlacedPhoto>> = Vec::new();
-            for area in &page.areas {
-                let position = rows.iter().position(|row| {
-                    row.first()
-                        .is_some_and(|first| (first.rect_mm.y - area.rect_mm.y).abs() < EPS)
-                });
-                match position {
-                    Some(position) => rows[position].push(area),
-                    None => rows.push(vec![area]),
-                }
-            }
-            for row in &rows {
-                let first = row[0].rect_mm;
-                assert!(
-                    row.iter()
-                        .all(|area| (area.rect_mm.h - first.h).abs() < EPS),
-                    "gemeinsame Zeilenhöhe auf Seite {}",
-                    page.page_index
-                );
-                assert!(
-                    (first.x - usable.x).abs() < EPS,
-                    "Zeilen beginnen bündig auf Seite {}",
-                    page.page_index
-                );
-            }
+            let row_tight = tight_groups(&page.areas, true).into_iter().all(|group| {
+                let first = group[0].rect_mm;
+                group
+                    .iter()
+                    .all(|area| (area.rect_mm.h - first.h).abs() < EPS)
+                    && (first.x - usable.x).abs() < EPS
+            });
+            let column_tight = tight_groups(&page.areas, false).into_iter().all(|group| {
+                let first = group[0].rect_mm;
+                group
+                    .iter()
+                    .all(|area| (area.rect_mm.w - first.w).abs() < EPS)
+                    && (first.y - usable.y).abs() < EPS
+            });
+            assert!(
+                row_tight || column_tight,
+                "weder zeilen- noch spaltenbündig auf Seite {}",
+                page.page_index
+            );
         }
     }
 
@@ -572,6 +596,112 @@ fn single_photo_fills_its_slot() {
     );
 }
 
+/// Beschluss 2026-12-13: ein höheres Crop-Limit erlaubt drei 3:4-Hochformate
+/// in einer Zeile, die die **volle** Nutzhöhe füllen. Mit dem Standard 1,5
+/// bleibt die harte AR-Untergrenze bei `a/1,5 = 0,5` und die Zeile endet
+/// entsprechend früher; bei `cap = 2` reicht `a/2 = 0,375` aus.
+#[test]
+fn higher_crop_limit_allows_three_portraits_to_fill_the_height() {
+    let mut book = Book::new();
+    book.settings.page_width_mm = 270.0;
+    book.settings.page_height_mm = 205.0;
+    book.sections.push(Section {
+        id: SectionId::from_literal("s1"),
+        name: "Hochformate".to_owned(),
+        pages: 1,
+        photos: (0..3)
+            .map(|index| photo(&format!("p{index}"), 3000, 4000, Weight::Medium))
+            .collect(),
+    });
+    let usable = solver::usable_rect(&book.settings, 1);
+
+    let narrow = solver::solve(&book);
+    assert_invariants(&book, &narrow);
+    let narrow_height = narrow.pages[0]
+        .areas
+        .iter()
+        .map(|area| area.rect_mm.h)
+        .fold(0.0_f64, f64::max);
+
+    book.settings.max_aspect_factor = 2.0;
+    let wide = solver::solve(&book);
+    assert_invariants(&book, &wide);
+    let wide_height = wide.pages[0]
+        .areas
+        .iter()
+        .map(|area| area.rect_mm.h)
+        .fold(0.0_f64, f64::max);
+
+    assert!(
+        wide_height > narrow_height + 1.0,
+        "höheres Limit füllt mehr Höhe: {narrow_height:.1} → {wide_height:.1}"
+    );
+    assert!(
+        (wide_height - usable.h).abs() < EPS,
+        "drei Hochformate füllen die volle Nutzhöhe: {wide_height:.1} statt {:.1}",
+        usable.h
+    );
+    for area in &wide.pages[0].areas {
+        let source = photo_of(&book, &area.photo_id);
+        let (lo, hi) =
+            frame_aspect_bounds_with_cap(source.aspect_ratio(), book.settings.max_aspect_factor);
+        assert!(
+            area.rect_mm.aspect() >= lo - EPS && area.rect_mm.aspect() <= hi + EPS,
+            "AR-Grenze bei cap=2 verletzt: {}",
+            area.rect_mm.aspect()
+        );
+    }
+}
+
+/// Beschluss 2026-12-13: auf gemischten Seiten (großes Hochformat neben
+/// kleineren Querformaten) gewinnt die Spaltenvariante. Beide Varianten werden
+/// mit derselben Kostenfunktion bewertet; die Spalte muss einen **streng**
+/// besseren Score haben, und der daraus erzeugte Plan hält weiterhin alle
+/// L1-Invarianten (kein Strecken, Ränder, `gap_mm`, AR, Gewicht).
+#[test]
+fn columns_beat_rows_on_mixed_pages() {
+    let mut book = Book::new();
+    book.settings.page_width_mm = 270.0;
+    book.settings.page_height_mm = 205.0;
+    book.sections.push(Section {
+        id: SectionId::from_literal("s1"),
+        name: "Gemischt".to_owned(),
+        pages: 1,
+        photos: vec![
+            photo("large_tall", 1000, 2000, Weight::Large),
+            photo("medium_tall", 1200, 1800, Weight::Medium),
+            photo("small_square", 1400, 1400, Weight::Small),
+            photo("tiny_wide", 2000, 1000, Weight::Tiny),
+        ],
+    });
+    let usable = solver::usable_rect(&book.settings, 1);
+    let (row_score, column_score) =
+        solver::variant_scores(&book.sections[0].photos, &book.settings, usable);
+    assert!(
+        column_score < row_score - 1e-9,
+        "Spalte muss besser sein: Zeilen {row_score:.4}, Spalten {column_score:.4}"
+    );
+
+    let plan = solver::solve(&book);
+    assert_invariants(&book, &plan);
+    let columns = tight_groups(&plan.pages[0].areas, false);
+    assert!(
+        columns.iter().any(|group| group.len() >= 2),
+        "mindestens eine Spalte mit mehreren Fotos"
+    );
+    assert!(
+        !tight_groups(&plan.pages[0].areas, true)
+            .iter()
+            .all(|group| {
+                let first = group[0].rect_mm;
+                group
+                    .iter()
+                    .all(|area| (area.rect_mm.h - first.h).abs() < EPS)
+            }),
+        "Plan ist nicht nur zeilenbündig"
+    );
+}
+
 /// L1-Zusatz: die Zeilen-Slots sollen die Nutzfläche weitgehend ausfüllen
 /// (früher: 39 % auf der Vier-Foto-Seite des Goldens). Dank des
 /// nicht-destruktiven `<cutout>`-Viewports füllt jede Zeile ihre Breite
@@ -640,11 +770,11 @@ fn compressed_pages_use_a_real_crop_viewport() {
     );
 }
 
-/// Jede Zeile endet bündig an `usable.right()` — kein einseitiger weißer
-/// Streifen rechts und kein Mittelbalken; die Breite wird von den Rahmen
-/// (mit `<cutout>`-Viewport) gefüllt.
+/// Jede Zeile endet bündig an `usable.right()`, jede Spalte bündig an
+/// `usable.bottom()` — kein einseitiger weißer Streifen, die Fläche wird von
+/// den Rahmen (mit `<cutout>`-Viewport) gefüllt (L1.6, Beschluss 2026-12-13).
 #[test]
-fn rows_fill_usable_width_instead_of_leaving_a_right_strip() {
+fn bands_fill_the_usable_extent() {
     let book = fixture(Settings::default());
     let plan = solver::solve(&book);
     for page in &plan.pages {
@@ -652,28 +782,53 @@ fn rows_fill_usable_width_instead_of_leaving_a_right_strip() {
             continue;
         }
         let usable = solver::usable_rect(&book.settings, page.page_index);
-        let mut rows: Vec<Vec<&PlacedPhoto>> = Vec::new();
-        for area in &page.areas {
-            let position = rows.iter().position(|row| {
-                row.first()
-                    .is_some_and(|first| (first.rect_mm.y - area.rect_mm.y).abs() < EPS)
-            });
-            match position {
-                Some(position) => rows[position].push(area),
-                None => rows.push(vec![area]),
-            }
-        }
-        for row in rows.iter().filter(|row| row.len() >= 2) {
-            let right = row
+        let rows = tight_groups(&page.areas, true);
+        let columns = tight_groups(&page.areas, false);
+        let row_tight = rows.iter().all(|group| {
+            let first = group[0].rect_mm;
+            group
                 .iter()
-                .map(|area| area.rect_mm.right())
-                .fold(f64::NEG_INFINITY, f64::max);
-            assert!(
-                (right - usable.right()).abs() < EPS,
-                "Zeile auf Seite {} endet bei {right:.2} statt {:.2}",
-                page.page_index,
-                usable.right()
-            );
+                .all(|area| (area.rect_mm.h - first.h).abs() < EPS)
+                && (first.x - usable.x).abs() < EPS
+        });
+        let column_tight = columns.iter().all(|group| {
+            let first = group[0].rect_mm;
+            group
+                .iter()
+                .all(|area| (area.rect_mm.w - first.w).abs() < EPS)
+                && (first.y - usable.y).abs() < EPS
+        });
+        assert!(
+            row_tight || column_tight,
+            "Seite {} ist weder zeilen- noch spaltenbündig",
+            page.page_index
+        );
+        if row_tight {
+            for row in rows.iter().filter(|row| row.len() >= 2) {
+                let right = row
+                    .iter()
+                    .map(|area| area.rect_mm.right())
+                    .fold(f64::NEG_INFINITY, f64::max);
+                assert!(
+                    (right - usable.right()).abs() < EPS,
+                    "Zeile auf Seite {} endet bei {right:.2} statt {:.2}",
+                    page.page_index,
+                    usable.right()
+                );
+            }
+        } else {
+            for column in columns.iter().filter(|column| column.len() >= 2) {
+                let bottom = column
+                    .iter()
+                    .map(|area| area.rect_mm.bottom())
+                    .fold(f64::NEG_INFINITY, f64::max);
+                assert!(
+                    (bottom - usable.bottom()).abs() < EPS,
+                    "Spalte auf Seite {} endet bei {bottom:.2} statt {:.2}",
+                    page.page_index,
+                    usable.bottom()
+                );
+            }
         }
     }
 }
@@ -1086,7 +1241,9 @@ fn manual_page_frame_also_works_on_a_band_page() {
         })
         .expect("normales Foto auf einer Band-Seite");
     let photo_id = area.photo_id.clone();
-    let rect = Rect::new(area.rect_mm.x, area.rect_mm.y, 40.0, 30.0);
+    // 30×30 mm bleibt auch mit dem um `gap_mm` erweiterten Streifen-Hindernis
+    // konfliktfrei (der Streifen kann je nach Variante tiefer sitzen).
+    let rect = Rect::new(area.rect_mm.x, area.rect_mm.y, 30.0, 30.0);
     book.sections[0]
         .photos
         .iter_mut()

@@ -80,6 +80,12 @@ fn golden_pages_are_densely_filled() {
     );
 }
 
+/// Snapshot-Update 2026-12-13 (Beschluss: Spaltenvariante): Seite 2 wechselt
+/// von zwei Zeilen zu zwei Spalten. Bewusst aktualisiert, weil die Metriken
+/// **messbar besser** sind (L1.17): frei `0.0584 → 0.0565`, Crop
+/// `0.3056 → 0.2737` (gewichtet `0.2857 → 0.2530`), max `0.3333 → 0.3333`,
+/// Fitness `0.3666 → 0.3324`. Kein Strecken, alle AR-Grenzen und `gap_mm`
+/// bleiben erhalten; die Verbesserung ist nicht nur kosmetisch.
 #[test]
 fn layout_plan_is_byte_identical_to_golden() {
     let plan = solver::solve(&fixture());
@@ -239,10 +245,10 @@ fn golden_metrics_stay_within_explicit_bounds() {
         worst_allowed
     );
 
-    // Gemessene Golden-Werte nach der Kernel-Korrektur (2026-12-06) als
-    // Obergrenzen mit Luft: frei 0.0584, gewichteter Crop 0.2857,
-    // max 0.3333, Fitness 0.3666. Vorher: 0.0565 / 0.3168 / 0.5000 / 0.3900.
-    // Siehe docs/VALIDATION.md L1.17.
+    // Gemessene Golden-Werte nach der Spaltenvariante (2026-12-13) als
+    // Obergrenzen mit Luft: frei 0.0565, gewichteter Crop 0.2530,
+    // max 0.3333, Fitness 0.3324. Vorher (Zeilen-only, 2026-12-06):
+    // 0.0584 / 0.2857 / 0.3333 / 0.3666. Siehe docs/VALIDATION.md L1.17.
     assert!(
         m.free_ratio <= 0.08,
         "zu viel freie Fläche: {:.4}",

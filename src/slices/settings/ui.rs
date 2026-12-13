@@ -4,7 +4,12 @@ use std::collections::VecDeque;
 
 use eframe::egui::{self, Ui};
 
-use crate::kernel::{events::Event, model::Weight, state::AppState};
+use crate::kernel::{
+    events::Event,
+    layout::{sanitize_aspect_cap, FRAME_ASPECT_CAP},
+    model::Weight,
+    state::AppState,
+};
 
 /// Einstellungen-Panel.
 pub fn ui(ui: &mut Ui, state: &mut AppState, events: &mut VecDeque<Event>) {
@@ -71,6 +76,20 @@ pub fn ui(ui: &mut Ui, state: &mut AppState, events: &mut VecDeque<Event>) {
     ui.horizontal(|ui| {
         ui.label("Min. Slot mm");
         ui.add(egui::DragValue::new(&mut settings.min_slot_mm).range(0.0..=100.0));
+    });
+    ui.horizontal(|ui| {
+        ui.label("Crop-Limit");
+        ui.add(
+            egui::DragValue::new(&mut settings.max_aspect_factor)
+                .range(1.0..=3.0)
+                .speed(0.01)
+                .suffix("×"),
+        );
+        let cap = sanitize_aspect_cap(settings.max_aspect_factor);
+        ui.label(format!("max. {:.0} % Crop", (1.0 - 1.0 / cap) * 100.0));
+        if ui.button("Zurücksetzen").clicked() {
+            settings.max_aspect_factor = FRAME_ASPECT_CAP;
+        }
     });
 
     ui.separator();

@@ -1,14 +1,16 @@
 //! Pure Layout-Engine ohne IO: Stufe A = DP-Pagination, Stufe B = bündiges
-//! Zeilen-Layout („Justified Rows", ein Zeilen-major-Slicing-Tree).
+//! Zeilen- **oder** Spalten-Layout (Beschluss 2026-12-13).
+//!
+//! Beide Varianten werden mit derselben Kostenfunktion bewertet; die bessere
+//! gewinnt deterministisch (kein RNG, kein GA).
 //!
 //! **Orientierung ist hart (Beschluss 2026-12-06):** `frame_aspect_bounds`
 //! (kernel/layout.rs) begrenzt das Rahmen-Seitenverhältnis `f = w/h`. Ein
 //! Hochkantbild wird **nie** in einen Querformat-Rahmen gezwungen und umgekehrt
 //! — `1.0` (quadratisch) ist die Grenze zur anderen Orientierung. Zusätzlich
-//! gilt `a/1.5 ≤ f ≤ a·1.5` auf **beiden** Seiten (Kappe korrigiert
-//! 2026-12-06): der Rahmen darf höchstens 1,5× flacher bzw. höher als das
-//! Original werden, damit nichts „sehr flach" wird. Damit bleibt für jedes
-//! Bild mindestens `2/3` sichtbar. Der zentrierte, nicht-destruktive
+//! zusätzlich `a/cap ≤ f ≤ a·cap` auf **beiden** Seiten (Kappe korrigiert
+//! 2026-12-06, konfigurierbar 2026-12-13): `cap = Settings.max_aspect_factor`,
+//! Standard `1.5` ⇒ mindestens `2/3` sichtbar. Der zentrierte, nicht-destruktive
 //! `<cutout>`-Viewport (SPEC-11/19)
 //! bleibt bestehen; „kein Strecken" und „vollständige BLOB-Zeile" (AGENTS.md
 //! §2) sind unverändert gültig.
@@ -37,8 +39,8 @@
 
 use crate::kernel::{
     layout::{
-        fit_frame, frame_aspect_bounds, spread_indices, LayoutPlan, PageLayout, PlacedPhoto, Rect,
-        SpanPlacement,
+        fit_frame, frame_aspect_bounds_with_cap, spread_indices, LayoutPlan, PageLayout,
+        PlacedPhoto, Rect, SpanPlacement,
     },
     model::{Book, FrameSpace, Photo, PhotoId, Section, SectionId, Settings},
 };
@@ -70,8 +72,8 @@ struct Geometry {
     /// Native Bild-Seitenverhältnisse (Breite / Höhe).
     aspects: Vec<f64>,
     /// Erlaubtes Rahmen-Verhältnis `lo ≤ w/h ≤ hi` aus
-    /// `frame_aspect_bounds` (Beschluss 2026-12-06): kein
-    /// Orientierungswechsel, Crop höchstens 1,5× über das native Maß.
+    /// `frame_aspect_bounds_with_cap` (Beschluss 2026-12-06/13): kein
+    /// Orientierungswechsel, Crop höchstens `cap`× über das native Maß.
     lo: Vec<f64>,
     hi: Vec<f64>,
     /// `weights[i]` = konfigurierte Flächen-Ratio des i-ten Fotos.
@@ -100,9 +102,9 @@ impl Geometry {
                 1.0
             };
             aspects.push(aspect);
-            // SPEC-11/19 + Beschluss 2026-12-06: kein Orientierungswechsel,
-            // Crop höchstens 1,5x über das native Seitenverhaeltnis.
-            let (lower, upper) = frame_aspect_bounds(aspect);
+            // SPEC-11/19 + Beschluss 2026-12-06/13: kein Orientierungswechsel,
+            // Crop höchstens `Settings.max_aspect_factor` über das native Maß.
+            let (lower, upper) = frame_aspect_bounds_with_cap(aspect, settings.max_aspect_factor);
             lo.push(lower);
             hi.push(upper);
             let weight = photo.weight.ratio(settings).max(0.01);
@@ -119,6 +121,30 @@ impl Geometry {
             total_weight: sum,
             gap: settings.gap_mm.max(0.0),
             min_slot: settings.min_slot_mm.max(0.0),
+        }
+    }
+
+    /// Transponiertes Dual: aus Zeilen werden Spalten. Breite ↔ Höhe und die
+    /// AR-Grenzen werden invertiert (`f_t = 1/f ∈ [1/hi, 1/lo]`); Gewichte,
+    /// Lücken und Mindestgrößen bleiben gleich. Deshalb sind die Kosten einer
+    /// Zeilen- und einer Spaltenlösung direkt vergleichbar (Beschluss
+    /// 2026-12-13).
+    fn transposed(&self) -> Self {
+        let mut lo = Vec::with_capacity(self.lo.len());
+        let mut hi = Vec::with_capacity(self.hi.len());
+        for (&lower, &upper) in self.lo.iter().zip(&self.hi) {
+            lo.push(1.0 / upper.max(EPS));
+            hi.push(1.0 / lower.max(EPS));
+        }
+        Self {
+            aspects: self.aspects.iter().map(|&a| 1.0 / a.max(EPS)).collect(),
+            lo,
+            hi,
+            weights: self.weights.clone(),
+            prefix_weight: self.prefix_weight.clone(),
+            total_weight: self.total_weight,
+            gap: self.gap,
+            min_slot: self.min_slot,
         }
     }
 
@@ -446,7 +472,7 @@ fn fallback_solution(geo: &Geometry, usable: Rect) -> RowSolution {
 
 /// Fallback-Reihenfolge: zunächst mit `min_slot_mm`, dann ohne die
 /// Mindestbreite (nur für pathologische Settings), zuletzt eine Zeile.
-fn solve_rect(geo: &Geometry, usable: Rect) -> RowSolution {
+fn solve_geometry(geo: &Geometry, usable: Rect) -> RowSolution {
     for min_slot in [geo.min_slot, 0.0] {
         if let Some(solution) = best_over_row_counts(geo, usable, min_slot) {
             return solution;
@@ -455,21 +481,64 @@ fn solve_rect(geo: &Geometry, usable: Rect) -> RowSolution {
     fallback_solution(geo, usable)
 }
 
+/// Gewählte Layout-Variante der Stufe B (Beschluss 2026-12-13).
+enum LayoutVariant {
+    Rows,
+    Columns,
+}
+
+struct RectSolution {
+    solution: RowSolution,
+    variant: LayoutVariant,
+}
+
+/// Wählt unter **Zeilen- und Spalten-Partitionen** deterministisch die
+/// bessere. Die Spalte ist das transponierte Dual der Zeile und wird mit
+/// exakt derselben Kostenfunktion bewertet (`score`). Bei Gleichstand
+/// gewinnt die Zeile — damit bleiben symmetriespezifische Fälle (einzelnes
+/// Foto, Golden-Fixture) stabil. Kein RNG, kein GA.
+fn solve_rect(geo: &Geometry, usable: Rect) -> RectSolution {
+    let rows = solve_geometry(geo, usable);
+    let transposed = Rect::new(usable.y, usable.x, usable.h, usable.w);
+    let columns = solve_geometry(&geo.transposed(), transposed);
+    if columns.score < rows.score - EPS {
+        RectSolution {
+            solution: columns,
+            variant: LayoutVariant::Columns,
+        }
+    } else {
+        RectSolution {
+            solution: rows,
+            variant: LayoutVariant::Rows,
+        }
+    }
+}
+
 /// Platzierung: Zeilen bündig links, Fotos einer Zeile auf gemeinsamer
-/// Ober-/Unterkante. Die Breite folgt dem **Gewicht**, bleibt aber in den
-/// AR-Grenzen; `cover_crop_uv` (SPEC-11/19) zeigt den zentrierten,
-/// nicht-destruktiven Ausschnitt. Kein Strecken, keine Restbreite.
+/// Ober-/Unterkante. Bei gewählter Spaltenvariante wird im transponierten
+/// Koordinatensystem gelegt und anschließend x↔y / w↔h zurückgespiegelt —
+/// Spalten sind dann bündig oben, Fotos einer Spalte teilen x und Breite.
+/// Die Breite folgt dem **Gewicht**, bleibt aber in den AR-Grenzen;
+/// `cover_crop_uv` (SPEC-11/19) zeigt den zentrierten, nicht-destruktiven
+/// Ausschnitt. Kein Strecken, keine Restbreite.
 fn place_solution(
     geo: &Geometry,
     usable: Rect,
     photos: &[Photo],
-    solution: &RowSolution,
+    solved: &RectSolution,
 ) -> Vec<PlacedPhoto> {
+    let columns = matches!(solved.variant, LayoutVariant::Columns);
+    let placement_rect = if columns {
+        Rect::new(usable.y, usable.x, usable.h, usable.w)
+    } else {
+        usable
+    };
+    let solution = &solved.solution;
     let mut placed = Vec::with_capacity(photos.len());
-    let mut y = usable.y;
+    let mut y = placement_rect.y;
     for (r, &row) in solution.rows.iter().enumerate() {
         let h = solution.heights[r].max(EPS);
-        let mut x = usable.x;
+        let mut x = placement_rect.x;
         for (k, index) in (row.start..row.end).enumerate() {
             let w = solution.widths[r][k].max(EPS);
             placed.push(PlacedPhoto {
@@ -480,6 +549,12 @@ fn place_solution(
         }
         y += h + geo.gap;
     }
+    if columns {
+        for area in &mut placed {
+            let rect = area.rect_mm;
+            area.rect_mm = Rect::new(rect.y, rect.x, rect.h, rect.w);
+        }
+    }
     placed
 }
 
@@ -488,18 +563,23 @@ fn place_solution(
 /// Stufe B benutzen **dieselbe** Funktion, damit der Füllgrad-Schätzer exakt
 /// ist. `usable` ist ein explizites mm-Rechteck — so belegt ein Spread-Blatt
 /// auch nur die Regionen rund um das mittige Bild (M4).
-fn layout_in_rect(photos: &[Photo], settings: &Settings, usable: Rect) -> Vec<PlacedPhoto> {
-    if photos.is_empty() || usable.w <= 0.0 || usable.h <= 0.0 {
-        return Vec::new();
-    }
-    // Weiche Reihenfolge: `sort_by` ist stabil ⇒ die Ursprungsreihenfolge
-    // bleibt als Tie-Break innerhalb gleicher Gewichte erhalten.
+/// Weiche Reihenfolge: `sort_by` ist stabil ⇒ die Ursprungsreihenfolge bleibt
+/// als Tie-Break innerhalb gleicher Gewichte erhalten (L1.5).
+fn order_by_weight(photos: &[Photo], settings: &Settings) -> Vec<Photo> {
     let mut ordered = photos.to_vec();
     ordered.sort_by(|a, b| {
         b.weight
             .ratio(settings)
             .total_cmp(&a.weight.ratio(settings))
     });
+    ordered
+}
+
+fn layout_in_rect(photos: &[Photo], settings: &Settings, usable: Rect) -> Vec<PlacedPhoto> {
+    if photos.is_empty() || usable.w <= 0.0 || usable.h <= 0.0 {
+        return Vec::new();
+    }
+    let ordered = order_by_weight(photos, settings);
     let geo = Geometry::new(&ordered, settings);
     let solution = solve_rect(&geo, usable);
     place_solution(&geo, usable, &ordered, &solution)
@@ -704,6 +784,7 @@ fn layout_with_fixed_frames(
                 frame.rect_mm,
                 usable,
                 photo.aspect_ratio(),
+                settings.max_aspect_factor,
                 settings.min_slot_mm,
                 None,
             ) {
@@ -808,7 +889,7 @@ fn band_geometry(photo: &Photo, settings: &Settings, surrounding: usize) -> Rect
     } else {
         1.0
     };
-    let (lower, upper) = frame_aspect_bounds(aspect);
+    let (lower, upper) = frame_aspect_bounds_with_cap(aspect, settings.max_aspect_factor);
 
     // Die adaptive Höhe darf nicht so groß werden, dass schon die **AR-
     // Untergrenze** breiter als der verfügbare Spread ist. Vor der Korrektur
@@ -1167,6 +1248,7 @@ pub fn solve(book: &Book) -> LayoutPlan {
                         frame.rect_mm,
                         spread_usable_rect(settings),
                         photo.aspect_ratio(),
+                        settings.max_aspect_factor,
                         settings.min_slot_mm,
                         Some(settings.page_width_mm),
                     )
@@ -1377,3 +1459,15 @@ pub fn arrange_page(photos: &[Photo], settings: &Settings, page_index: u16) -> V
 }
 
 pub use crate::kernel::layout::usable_rect;
+
+/// Nur für die L1-Tests: Kosten der Zeilen- und der Spaltenvariante für
+/// exakt dieselbe Foto-Menge (gleiche Bewertungsfunktion wie `solve_rect`).
+#[cfg(test)]
+pub(crate) fn variant_scores(photos: &[Photo], settings: &Settings, usable: Rect) -> (f64, f64) {
+    let ordered = order_by_weight(photos, settings);
+    let geo = Geometry::new(&ordered, settings);
+    let rows = solve_geometry(&geo, usable).score;
+    let transposed = Rect::new(usable.y, usable.x, usable.h, usable.w);
+    let columns = solve_geometry(&geo.transposed(), transposed).score;
+    (rows, columns)
+}

@@ -59,6 +59,7 @@ struct App {
     immich_ui: immich::ui::UiState,
     auto_ui: auto::ui::UiState,
     preview_ui: preview::ui::UiState,
+    hint_state: layout::use_case::HintState,
     show_settings: bool,
     show_export: bool,
     show_auto: bool,
@@ -193,6 +194,7 @@ impl App {
                 continue;
             };
             let was_dirty = self.state.layout_dirty;
+            let layout_ready = matches!(event, Event::LayoutReady(_));
             let before = if matches!(event, Event::Undo | Event::Redo) {
                 None
             } else {
@@ -236,6 +238,11 @@ impl App {
             if self.state.layout_dirty && !was_dirty {
                 layout::use_case::note_change(&mut self.state);
             }
+            // Tausch-Vorschlag erst nach dem fertigen Plan suchen; der Worker
+            // rechnet unabhängig weiter und liefert `SwapHintReady` zurück.
+            if layout_ready {
+                self.hint_state.start(&self.state.book);
+            }
         }
     }
 
@@ -257,6 +264,9 @@ impl App {
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if let Some(hint) = self.hint_state.poll(&self.state.book) {
+            self.events.push_back(Event::SwapHintReady(hint));
+        }
         while let Some(result) = self.photos_ui.loader.try_recv() {
             match result.data {
                 Ok(data) => self
@@ -490,7 +500,7 @@ impl eframe::App for App {
         // eframe geht ohne explizite Anforderung in den Wartezustand; ein
         // Hintergrundauftrag des Immich-Slices würde sonst sein Ergebnis nie
         // abholen (endloses Spinner). Solange ein Auftrag läuft: repainten.
-        if self.immich_ui.is_busy() || !self.pending_autos.is_empty() {
+        if self.immich_ui.is_busy() || self.hint_state.is_busy() || !self.pending_autos.is_empty() {
             ctx.request_repaint();
         }
     }
@@ -604,6 +614,7 @@ fn board(
                                                 right,
                                                 &page_sections,
                                                 selected.as_ref(),
+                                                state.swap_hint.as_ref(),
                                             )
                                         },
                                     );
@@ -619,6 +630,15 @@ fn board(
                                     }
                                     if let Some((section_id, photo_id, frame)) = inner.inner.frame {
                                         events.push_back(Event::FrameSet(section_id, photo_id, frame));
+                                    }
+                                    if inner.inner.swap_clicked {
+                                        if let Some(hint) = &state.swap_hint {
+                                            events.push_back(Event::PhotosSwap {
+                                                section_id: hint.section_id.clone(),
+                                                first: hint.photo_id.clone(),
+                                                second: hint.partner_id.clone(),
+                                            });
+                                        }
                                     }
                                     if let Some(path) = dropped {
                                         let target = if dropped_on_right {

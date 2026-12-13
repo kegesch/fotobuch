@@ -105,6 +105,21 @@ In den Bildoptionen lässt er sich auf Auto-Layout zurücksetzen. Wenn nicht meh
 genug Platz für alle Fotos bleibt, verwendet die betroffene Seite weiterhin das
 Auto-Layout. Details: [`docs/VALIDATION.md`](docs/VALIDATION.md) L1.22.
 
+**Neu (2026-12-13, ausdrückliche Nutzer-Freigabe): Tausch-Vorschlag statt
+automatischer Umordnung.** Der Nutzer möchte die chronologische Reihenfolge
+nicht verändern, aber erfahren, wenn ein Tausch **innerhalb derselben Sektion**
+die Seitenfüllung verbessert. `layout::suggest::suggest_swap` ist eine reine,
+deterministische Funktion: Sie betrachtet die schlechteste Seite ohne manuelle
+Rahmen, probt Täusche mit anders orientierten Fotos derselben Sektion und
+vergleicht echte Solver-Läufe. Die Suche läuft in einem `std::thread` (kein
+Async-Framework), überholte Ergebnisse werden verworfen. Das Ergebnis liegt als
+`SwapHint` im `AppState` (kein Persistenzformat, neuer Kernel-Typ mit dieser
+Begründung). In der Vorschau trägt das betroffene Foto ein kleines blaues Badge
+oben rechts; Hover nennt den Partner und den Füllgradgewinn, ein Klick sendet
+`PhotosSwap` als **einen** Undo-Schritt. Die Reihenfolge bleibt bis zum Klick
+unverändert (L1.5); der Solver selbst ändert sich nicht, es gibt keine neuen
+Goldens. Details: [`docs/VALIDATION.md`](docs/VALIDATION.md) L1.23.
+
 **Korrektur 2026-12-08, zweiter Teil (Lazy Loading, ausdrückliche
 Nutzer-Freigabe):** Der Nutzer möchte in der Sidebar **immer Previews** und
 den Download erst **beim Drop in die Sektion**; für HEIC „download + jpg

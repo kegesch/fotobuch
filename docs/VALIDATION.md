@@ -339,6 +339,26 @@ Prüfung ist headless; das tatsächliche Drag-Gefühl und die Griffgröße sind 
     `manual_frame_geometry_and_crop_reach_the_export_unchanged` prüft Position,
     Größe, Cutout und bytegleiche BLOBs. Die Golden-Snapshots bleiben unverändert.
 
+### L1.23 — Tausch-Vorschlag (Beschluss 2026-12-13)
+
+Die Reihenfolge bleibt unverändert; der Vorschlag ist passiv und wird erst nach
+einem Badge-Klick angewendet. Headless geprüft, das Badge-Aussehen ist L4.
+
+35. **Same-Section:** `suggest_swap` wählt Partner ausschließlich aus der
+    Sektion der schlechtesten Seite (ohne manuelle Rahmen). Ein Test mit einer
+    zweiten Sektion prüft, dass beide IDs zur vorgeschlagenen Sektion gehören.
+36. **Echter Gewinn:** Der Kandidat wird nur vorgeschlagen, wenn der echte
+    Solverlauf die Gesamtfüllung verbessert und die schlechteste Seite nicht
+    verschlechtert; `gain > 0` und `< 100`. Deterministisch (zweimaliger Aufruf
+    liefert denselben Vorschlag), ohne RNG/GA.
+37. **Kein Blockieren:** Die Suche läuft in `std::thread` + `mpsc`; überholte
+    Ergebnisse (Buchstand hat sich geändert) werden verworfen. `HintState.start`
+    verhindert parallele Läufe.
+38. **Ein Undo-Schritt:** `PhotosSwap` tauscht genau zwei Fotos derselben
+    Sektion, markiert das Buch dirty, löst genau ein `RequestLayout` aus;
+    unbekannte IDs ändern nichts. Der Tausch wird nicht in `*.foto.json`
+    gespeichert (er ist einfach eine neue Reihenfolge).
+
 ## L2 — `.mcfx`-Export
 
 ### `cargo test --test export_roundtrip`

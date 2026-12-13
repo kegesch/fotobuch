@@ -4,6 +4,7 @@
 // die Modul-Doku steht in `metrics.rs`.
 pub mod metrics;
 pub mod solver;
+pub mod suggest;
 pub mod use_case;
 
 #[cfg(test)]

@@ -3,7 +3,10 @@
 
 use std::path::PathBuf;
 
-use crate::kernel::{layout::LayoutPlan, model::Book};
+use crate::kernel::{
+    layout::LayoutPlan,
+    model::{Book, SwapHint},
+};
 
 /// Zustand, den alle Slices über `&mut AppState` sehen.
 #[derive(Debug)]
@@ -18,6 +21,8 @@ pub struct AppState {
     pub layout_dirty: bool,
     /// Zeitpunkt der letzten Layout-Anfrage (für den 80-ms-Debounce).
     pub last_layout_request_ms: Option<u128>,
+    /// Letzter passiver Tausch-Vorschlag des `layout`-Slices (kein Persistenzformat).
+    pub swap_hint: Option<SwapHint>,
 }
 
 impl Default for AppState {
@@ -31,6 +36,7 @@ impl Default for AppState {
             dirty: false,
             layout_dirty: true,
             last_layout_request_ms: None,
+            swap_hint: None,
         }
     }
 }
@@ -48,10 +54,12 @@ impl AppState {
         self.status_is_error = true;
     }
 
-    /// Markiert das Buch als geändert und das Layout als veraltet.
-    pub const fn touch(&mut self) {
+    /// Markiert das Buch als geändert und das Layout als veraltet. Ein
+    /// zwischenzeitlich berechneter Tausch-Vorschlag ist damit veraltet.
+    pub fn touch(&mut self) {
         self.dirty = true;
         self.layout_dirty = true;
+        self.swap_hint = None;
     }
 }
 
@@ -67,5 +75,21 @@ mod tests {
         };
         state.touch();
         assert!(state.dirty && state.layout_dirty);
+    }
+
+    #[test]
+    fn touch_discards_a_stale_swap_hint() {
+        use crate::kernel::model::{PhotoId, SectionId, SwapHint};
+        let mut state = AppState {
+            swap_hint: Some(SwapHint {
+                section_id: SectionId::from_literal("s"),
+                photo_id: PhotoId::from_literal("a"),
+                partner_id: PhotoId::from_literal("b"),
+                gain: 1.0,
+            }),
+            ..AppState::default()
+        };
+        state.touch();
+        assert!(state.swap_hint.is_none());
     }
 }

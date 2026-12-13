@@ -21,7 +21,9 @@ use crate::kernel::{
         positioned_crop_uv, resize_frame, usable_rect, LayoutPlan, PageLayout, Rect, ResizeHandle,
         SpanPlacement,
     },
-    model::{Book, CropCenter, FrameSpace, ManualFrame, Photo, PhotoId, SectionId, Settings},
+    model::{
+        Book, CropCenter, FrameSpace, ManualFrame, Photo, PhotoId, SectionId, Settings, SwapHint,
+    },
     state::AppState,
 };
 
@@ -454,6 +456,9 @@ pub struct SpreadInteraction {
     pub clicked: Option<(SectionId, PhotoId)>,
     pub crop_center: Option<(SectionId, PhotoId, CropCenter)>,
     pub frame: Option<(SectionId, PhotoId, ManualFrame)>,
+    /// Der Tausch-Badge wurde angeklickt; die Composition Root wendet den
+    /// Vorschlag aus `AppState.swap_hint` an.
+    pub swap_clicked: bool,
 }
 
 /// Zeichnet **eine** Doppelseite (zwei Blätter + Falz + optionaler Streifen).
@@ -472,6 +477,7 @@ pub fn draw_spread(
     right: Option<usize>,
     page_sections: &[usize],
     selected: Option<&(SectionId, PhotoId)>,
+    swap_hint: Option<&SwapHint>,
 ) -> SpreadInteraction {
     ui_state.ingest(ui.ctx());
     let crop_release = ui_state.advance_crop_drag(ui.ctx());
@@ -554,6 +560,7 @@ pub fn draw_spread(
             &previews,
             band.is_some(),
             "leere Seite",
+            swap_hint,
         );
         page_caption(ui, slot, index, page_sections, state);
         if let Some(page) = page {
@@ -567,6 +574,7 @@ pub fn draw_spread(
                 0,
                 &previews,
                 selected,
+                swap_hint,
             );
             merge_interaction(&mut interaction, hit);
         }
@@ -588,6 +596,7 @@ pub fn draw_spread(
             &previews,
             band.is_some(),
             "leere Seite",
+            swap_hint,
         );
         page_caption(ui, slot, index, page_sections, state);
         if let Some(page) = page {
@@ -601,6 +610,7 @@ pub fn draw_spread(
                 1,
                 &previews,
                 selected,
+                swap_hint,
             );
             merge_interaction(&mut interaction, hit);
         }
@@ -670,6 +680,7 @@ pub fn draw_spread(
             previews.get(&span.photo_id),
             context,
             selected,
+            None,
         );
         merge_interaction(&mut interaction, hit);
     }
@@ -687,6 +698,7 @@ fn merge_interaction(target: &mut SpreadInteraction, hit: SpreadInteraction) {
     if target.frame.is_none() {
         target.frame = hit.frame;
     }
+    target.swap_clicked |= hit.swap_clicked;
 }
 
 /// Seitenzahl + Sektionsname unter einem Blatt. Bei sektionsübergreifenden
@@ -718,6 +730,7 @@ fn collect_interactions(
     half: usize,
     previews: &HashMap<PhotoId, PhotoPreview>,
     selected: Option<&(SectionId, PhotoId)>,
+    swap_hint: Option<&SwapHint>,
 ) -> SpreadInteraction {
     let mut result = SpreadInteraction::default();
     let bounds_mm = usable_rect(settings, page.page_index);
@@ -742,6 +755,7 @@ fn collect_interactions(
             previews.get(&area.photo_id),
             context,
             selected,
+            swap_hint,
         );
         merge_interaction(&mut result, hit);
     }
@@ -762,20 +776,25 @@ fn collect_interaction(
     preview: Option<&PhotoPreview>,
     context: FrameContext,
     selected: Option<&(SectionId, PhotoId)>,
+    swap_hint: Option<&SwapHint>,
 ) -> SpreadInteraction {
     let mut result = SpreadInteraction::default();
     let selected_here = selected_here(selected, section_id, photo_id) && preview.is_some();
     let resizing = ui_state.is_frame_dragging(section_id, photo_id);
+    let hint_here =
+        swap_hint.filter(|hint| hint.section_id == *section_id && hint.photo_id == *photo_id);
+    let badge_rect = hint_here.and_then(|_| swap_badge_rect(rect));
     let handles = if selected_here {
         frame_handle_rects(rect)
     } else {
         Vec::new()
     };
-    let pointer_over_handle = ui.input(|input| {
+    let pointer_over_control = ui.input(|input| {
         input.pointer.hover_pos().is_some_and(|pointer| {
             handles
                 .iter()
                 .any(|(_, handle_rect)| handle_rect.expand(2.5).contains(pointer))
+                || badge_rect.is_some_and(|badge| badge.expand(2.5).contains(pointer))
         })
     });
     let centered_uv = preview.map_or_else(Rect::default, |photo| {
@@ -805,13 +824,13 @@ fn collect_interaction(
         };
         response = response.on_hover_text(hint);
     }
-    if movable && !pointer_over_handle && !resizing {
+    if movable && !pointer_over_control && !resizing {
         response = response.on_hover_cursor(egui::CursorIcon::Grab);
     }
 
     if response.drag_started()
         && movable
-        && !pointer_over_handle
+        && !pointer_over_control
         && !resizing
         && ui_state.crop_drag.is_none()
     {
@@ -845,8 +864,18 @@ fn collect_interaction(
     if dragging {
         response = response.on_hover_cursor(egui::CursorIcon::Grabbing);
     }
-    if response.clicked() && ui_state.crop_drag.is_none() && !pointer_over_handle && !resizing {
+    if response.clicked() && ui_state.crop_drag.is_none() && !pointer_over_control && !resizing {
         result.clicked = Some((section_id.clone(), photo_id.clone()));
+    }
+    if let (Some(badge), Some(hint)) = (badge_rect, hint_here) {
+        let swap = ui
+            .interact(badge, id.with("swap-hint"), egui::Sense::click())
+            .on_hover_text(format!(
+                "Tausch mit {} verbessert die Seitenfüllung um {:.1} % — klicken zum Anwenden",
+                hint.partner_id.as_str(),
+                hint.gain.max(0.0)
+            ));
+        result.swap_clicked |= swap.clicked();
     }
     if selected_here {
         let hit = collect_frame_handles(
@@ -975,6 +1004,7 @@ fn draw_page(
     previews: &HashMap<PhotoId, PhotoPreview>,
     suppress_empty: bool,
     blank_label: &str,
+    swap_hint: Option<&SwapHint>,
 ) {
     let painter = ui.painter();
     painter.rect_filled(slot, 0.0, Color32::WHITE);
@@ -1020,7 +1050,61 @@ fn draw_page(
             painter.rect_filled(rect, 0.0, Color32::from_gray(205));
         }
         draw_orientation_badge(painter, rect, preview.orientation);
+        if swap_hint.is_some_and(|hint| {
+            hint.section_id == page.section_id && hint.photo_id == area.photo_id
+        }) {
+            draw_swap_badge(painter, rect);
+        }
     }
+}
+
+/// Kleines, blaues Tausch-Badge oben rechts im Bildrahmen (gegenüber dem
+/// Orientierungs-Badge). Vector-Glyph statt Unicode, wie dort.
+fn draw_swap_badge(painter: &egui::Painter, frame: EguiRect) {
+    let Some(badge) = swap_badge_rect(frame) else {
+        return;
+    };
+    painter.rect_filled(badge, 4.0, Color32::from_rgb(30, 120, 220));
+    let inset = badge.width() * 0.22;
+    let y = badge.center().y;
+    let left = EguiRect::from_min_max(
+        Pos2::new(badge.min.x + inset, y - 1.0),
+        Pos2::new(badge.center().x - 1.0, y + 1.0),
+    );
+    let right = EguiRect::from_min_max(
+        Pos2::new(badge.center().x + 1.0, y - 1.0),
+        Pos2::new(badge.max.x - inset, y + 1.0),
+    );
+    for arrow in [left, right] {
+        painter.rect_filled(arrow, 0.0, Color32::WHITE);
+    }
+    // Pfeilspitzen: zwei kurze, schräge Striche an den äußeren Enden.
+    let tip = badge.width() * 0.16;
+    for (x, direction) in [(badge.min.x + inset, 1.0), (badge.max.x - inset, -1.0)] {
+        painter.line_segment(
+            [Pos2::new(x, y), Pos2::new(x + direction * tip, y - tip)],
+            Stroke::new(1.2, Color32::WHITE),
+        );
+        painter.line_segment(
+            [Pos2::new(x, y), Pos2::new(x + direction * tip, y + tip)],
+            Stroke::new(1.2, Color32::WHITE),
+        );
+    }
+}
+
+fn swap_badge_rect(frame: EguiRect) -> Option<EguiRect> {
+    const INSET: f32 = 4.0;
+    let side = 18.0_f32
+        .min(frame.width() - 2.0 * INSET)
+        .min(frame.height() - 2.0 * INSET);
+    // Auf schmalen Rahmen würde das Badge das Orientierungs-Badge überdecken.
+    if side < 8.0 || frame.width() < 60.0 {
+        return None;
+    }
+    Some(EguiRect::from_min_size(
+        Pos2::new(frame.max.x - INSET - side, frame.min.y + INSET),
+        Vec2::splat(side),
+    ))
 }
 
 /// Zeichnet das Bild über der Falz **wie ein normales Foto** (nicht-destruktiver
@@ -1281,6 +1365,22 @@ mod tests {
     fn very_small_frames_do_not_get_an_oversized_badge() {
         let frame = EguiRect::from_min_size(Pos2::ZERO, Vec2::new(10.0, 10.0));
         assert!(orientation_badge_rect(frame).is_none());
+    }
+
+    /// Das Tausch-Badge sitzt oben rechts, bleibt im Rahmen und überdeckt das
+    /// Orientierungs-Badge nicht. Auf schmalen Rahmen gibt es keins.
+    #[test]
+    fn swap_badge_stays_top_right_inside_its_frame() {
+        let frame = EguiRect::from_min_size(Pos2::new(30.0, 40.0), Vec2::new(120.0, 80.0));
+        let badge = swap_badge_rect(frame).expect("Badge passt in den Rahmen");
+        assert!(frame.contains(badge.min) && frame.contains(badge.max));
+        let orientation = orientation_badge_rect(frame).expect("Orientierungs-Badge passt");
+        assert!(!badge.intersects(orientation));
+        assert!(badge.center().x > frame.center().x);
+        assert!(badge.center().y < frame.center().y);
+
+        let narrow = EguiRect::from_min_size(Pos2::ZERO, Vec2::new(40.0, 80.0));
+        assert!(swap_badge_rect(narrow).is_none());
     }
 
     #[test]

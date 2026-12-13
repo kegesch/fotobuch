@@ -180,6 +180,23 @@ const fn clamp_unit(value: f64) -> f64 {
     }
 }
 
+/// Passiver Layout-Vorschlag des `layout`-Slices: ein Tausch zweier Fotos
+/// **innerhalb derselben Sektion** würde die Seitenfüllung verbessern.
+///
+/// Liegt im geteilten `AppState` (kein Persistenzformat, nicht im `*.foto.json`).
+/// Der Nutzer entscheidet per Badge-Klick, ob er ihn anwendet; bis dahin bleibt
+/// die Reihenfolge in `Section.photos` unverändert (L1.5).
+#[derive(Clone, Debug, PartialEq)]
+pub struct SwapHint {
+    pub section_id: SectionId,
+    /// Foto, dessen Badge den Hinweis trägt.
+    pub photo_id: PhotoId,
+    /// Tauschpartner (gleiche Sektion).
+    pub partner_id: PhotoId,
+    /// Füllgrad-Gewinn in Prozentpunkten der Nutzfläche.
+    pub gain: f64,
+}
+
 /// Koordinatensystem eines manuell gesetzten Bildrahmens.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub enum FrameSpace {

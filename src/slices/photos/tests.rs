@@ -135,6 +135,67 @@ fn reorder_photos() {
     assert_eq!(state.book.sections[0].photos[0].id.as_str(), "b");
 }
 
+/// Ein Badge-Klick tauscht genau zwei Fotos derselben Sektion — als **ein**
+/// Undo-Schritt (ein `RequestLayout`, ein Notify).
+#[test]
+fn photo_swap_applies_one_change_and_requests_layout() {
+    let mut state = state_with_section();
+    let make = |id: &str| crate::kernel::model::Photo {
+        id: crate::kernel::model::PhotoId::from_literal(id),
+        path: format!("{id}.jpg").into(),
+        px: (10, 10),
+        exif_rot: 0,
+        weight: crate::kernel::model::Weight::Medium,
+        span: false,
+        crop_center: CropCenter::default(),
+        manual_frame: None,
+    };
+    state.book.sections[0].photos = vec![make("a"), make("b"), make("c")];
+    let mut events = VecDeque::new();
+    let mut ui = UiState::default();
+    let section_id = SectionId::from_literal("s1");
+
+    use_case::handle(
+        &Event::PhotosSwap {
+            section_id: section_id.clone(),
+            first: crate::kernel::model::PhotoId::from_literal("a"),
+            second: crate::kernel::model::PhotoId::from_literal("c"),
+        },
+        &mut state,
+        &mut events,
+        &mut ui,
+    );
+
+    let ids: Vec<&str> = state.book.sections[0]
+        .photos
+        .iter()
+        .map(|photo| photo.id.as_str())
+        .collect();
+    assert_eq!(ids, vec!["c", "b", "a"]);
+    assert!(state.dirty && state.layout_dirty && state.swap_hint.is_none());
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(event, Event::RequestLayout))
+            .count(),
+        1
+    );
+
+    // Unbekannte ID ⇒ kein Zustandswechsel, kein Event.
+    events.clear();
+    use_case::handle(
+        &Event::PhotosSwap {
+            section_id,
+            first: crate::kernel::model::PhotoId::from_literal("a"),
+            second: crate::kernel::model::PhotoId::from_literal("unknown"),
+        },
+        &mut state,
+        &mut events,
+        &mut ui,
+    );
+    assert!(events.is_empty());
+}
+
 #[test]
 fn source_photos_excludes_used_entries_and_accepts_source_dates() {
     let mut ui = UiState::default();

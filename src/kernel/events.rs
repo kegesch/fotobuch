@@ -5,7 +5,7 @@ use std::{path::PathBuf, sync::Arc};
 
 use crate::kernel::{
     layout::LayoutPlan,
-    model::{Book, CropCenter, ManualFrame, PhotoId, SectionId, Settings, Weight},
+    model::{Book, CropCenter, ManualFrame, PhotoId, SectionId, Settings, SwapHint, Weight},
 };
 
 /// Dekodiertes Vorschaubild (256 px, RGBA8) aus dem Hintergrundthread.
@@ -102,6 +102,12 @@ pub enum Event {
         from: usize,
         to: usize,
     },
+    /// Zwei Fotos **derselben** Sektion tauschen (ein Undo-Schritt).
+    PhotosSwap {
+        section_id: SectionId,
+        first: PhotoId,
+        second: PhotoId,
+    },
     /// Vorschaubild ist fertig (vom `photos`-Thumb-Loader).
     ThumbnailReady(PhotoId, ThumbData),
 
@@ -140,6 +146,8 @@ pub enum Event {
     RequestLayout,
     /// Layout ist fertig.
     LayoutReady(LayoutPlan),
+    /// Ergebnis der Hintergrundsuche nach einem lohnenden Tausch (Same-Section).
+    SwapHintReady(Option<SwapHint>),
 
     // export_cewe
     /// Buch als `.mcfx` exportieren.

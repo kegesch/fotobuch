@@ -96,6 +96,28 @@ pub fn handle(
             }
             true
         }
+        Event::PhotosSwap {
+            section_id,
+            first,
+            second,
+        } => {
+            if let Some(section) = state.book.section_mut(section_id) {
+                let a = section.photos.iter().position(|photo| &photo.id == first);
+                let b = section.photos.iter().position(|photo| &photo.id == second);
+                if let (Some(a), Some(b)) = (a, b) {
+                    if a != b {
+                        // Ein einziger Undo-Schritt für den ganzen Tausch.
+                        section.photos.swap(a, b);
+                        state.touch();
+                        events.push_back(Event::RequestLayout);
+                        events.push_back(Event::Notify(
+                            "Bilder getauscht — Layout verbessert".to_owned(),
+                        ));
+                    }
+                }
+            }
+            true
+        }
         Event::ThumbnailReady(id, data) => {
             ui.incoming.push((id.clone(), data.clone()));
             true

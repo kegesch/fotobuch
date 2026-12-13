@@ -101,26 +101,17 @@ Invarianten (pro `LayoutPlan`, als `assert!` im Test):
    jedes Foto wird genau einmal platziert. Innerhalb einer Seite ist die Reihenfolge der
    `photo_id`s **nach Gewicht fallend**; die Ursprungsreihenfolge wirkt nur als Tie-Break
    bei gleichen Gewichten. Feines Verschieben innerhalb einer Seite ändert die Größe nicht.
-6. **Bündigkeit aufgeweicht (Beschluss 2026-12-13, ausdrückliche Nutzer-Freigabe):**
-   Stufe B gibt jedem Foto einen **eigenen** Rahmen (gewichteter Guillotine-Packer).
-   Es gibt keine gemeinsame Zeilenhöhe und keine gemeinsame Spaltenbreite mehr. Damit
-   sind `Groß`- vs. `Mittel`-Bilder nicht mehr auf dieselbe AR-Untergrenze festgenagelt
-   (Nutzerbefund: `hochzeit.foto.json` Seite 9 — 3 Hochkantbilder gleich groß, davon
-   eines „Groß", zwei „Mittel", weißer Streifen unten). Der klassische zeilen-/
-   spaltenbündige Solver bleibt als Fallback und als Füllgrad-Schätzer der Pagination
-   erhalten; die **zusammenhängenden Blöcke** (L1.5) bleiben bestehen — ein LPT-
-   Experiment ohne Blöcke wurde verworfen (chronologische Mischung, Füllgrad ~70 %).
-   Die Abstandsregel (≥ `gap_mm`) und die Ränder bleiben weiterhin hart geprüft.
-   *Ausnahme:* Auf Bild-Blättern (M4, L1.13) beginnen die Bänder an ihrer Region,
-   also auch rechts des mittigen Bildes — nicht zwingend an der linken Nutzfläche.
-7. **Gewicht weich, AR hart** (Beschluss 2026-12-06, ergänzt 2026-12-13):
-   `Settings.ratios` bleiben der Flächenschlüssel. Seit dem Guillotine-Packer
-   (2026-12-13) ist die **Rahmenfläche** ∝ Gewicht (nicht mehr Zeilenhöhe ×
-   Einzelbreite); zusätzlich bestraft die Schnittwahl Flächen-Inversionen, damit
-   ein leichteres Foto nie größer wird als ein schwereres. HARTE Grenze bleibt
-   `frame_aspect_bounds_with_cap`; die frühere Aussage „kleine Gewichte sind auf
-   quadratischen Blättern nicht unterscheidbar (akzeptiert)" gilt damit nur noch
-   für den bündigen Fallback. Die Ratios werden aber von
+6. **Bündigkeit:** Fotos einer Zeile teilen `y`, Höhe und Start-`x`; Zeilen beginnen an der
+   linken Nutzfläche. Alternativ (Beschluss 2026-12-13) teilen Fotos einer **Spalte**
+   `x`, Breite und Start-`y`; Spalten beginnen am oberen Nutzflächenrand. Es gibt also
+   durchgehende Zeilenlinien **oder** durchgehende Spaltenlinien statt versetzter
+   Einzel-Slots. Der Solver wählt pro Seite deterministisch die Variante mit der
+   geringeren Kostenbewertung. *Ausnahme:* Auf Bild-Blättern (M4, L1.13) beginnen die
+   Bänder an ihrer Region, also auch rechts des mittigen Bildes — nicht zwingend an
+   der linken Nutzfläche.
+7. **Gewicht weich, AR hart** (Beschluss 2026-12-06, ersetzt „Gewicht vor
+   Reihenfolge" vom 2026-12-03): `Settings.ratios` bleiben der Flächenschlüssel —
+   Zeilenhöhe ∝ Gewichtssumme, Rahmenbreite ∝ Einzelgewicht —, werden aber von
    `frame_aspect_bounds` **gedeckelt**. Eine Änderung der `ratios` muss den Plan
    verändern; bei vergleichbaren Seitenverhältnissen dominiert ein „Groß"-Rahmen
    die kleineren. Die alte strikte Proportionalität „unabhängig vom nativen
@@ -128,12 +119,12 @@ Invarianten (pro `LayoutPlan`, als `assert!` im Test):
    Rahmen. Auf fast quadratischen Blättern kann die Untergrenze `f ≥ 1` mehrere
    Querformatbilder derselben Zeile auf quadratische Rahmen festnageln — die
    kleinen Gewichte sind dann nicht weiter unterscheidbar (akzeptiert, L1.14).
-   Zeilen und Spalten des bündigen Fallbacks verwenden denselben
-   Gewichtskostenterm (Spalte = transponierte Zeile).
+   Zeilen und Spalten verwenden denselben Gewichtskostenterm (Spalte =
+   transponierte Zeile), es gibt also keinen systematischen
+   Gewichtsnachteil der Spalten.
 8. Jede der `pages` Einzelblätter hat ≥ 1 Area (außer markierte Leerseiten aus dem Padding).
 9. `sum(section.pages) == LayoutPlan.pages.len()`.
-10. **Füllgrad:** Standard-Fixture ≥ 70 % je Seite, Screenshot-Regression ≥ 79 % je Seite
-    (2026-12-13: 0,1 Prozentpunkte weniger durch individuelle Rahmen statt Bündigkeit),
+10. **Füllgrad:** Standard-Fixture ≥ 70 % je Seite, Screenshot-Regression ≥ 80 % je Seite,
     Golden-Mittelwert ≥ 70 %. Ein einzelnes Foto nutzt die **volle Breite** und
     **≥ 90 %** der Nutzfläche (kein `FILL`-Deckel): die harte AR-Grenze erlaubt auf
     einem fast quadratischen Blatt kein 178×190-mm-Querformat, daher bleibt ein

@@ -105,25 +105,6 @@ In den Bildoptionen lässt er sich auf Auto-Layout zurücksetzen. Wenn nicht meh
 genug Platz für alle Fotos bleibt, verwendet die betroffene Seite weiterhin das
 Auto-Layout. Details: [`docs/VALIDATION.md`](docs/VALIDATION.md) L1.22.
 
-**Neu (2026-12-13, ausdrückliche Nutzer-Freigabe): Bündigkeit aufgeweicht.**
-Nutzerbefund im realen Buch `Downloads/hochzeit.foto.json`, Seite 9: drei
-Hochkantbilder exakt gleich groß (82×141 mm), obwohl eines „Groß" und zwei
-„Mittel" sind, dazu ein weißer Streifen unten. Ursache: In einer bündigen Zeile
-gleichen ARs klemmt die Höhe am Maximum `W/Σlo`; dort sind alle Breiten auf die
-AR-Untergrenze festgenagelt — das Gewicht hat keinen Freiheitsgrad mehr. Stufe B
-verteilt die Nutzfläche jetzt mit einem gewichteten **Guillotine-Packer** in
-individuelle Rahmen: pro Knoten werden alle Schnittpunkte und beide Achsen
-probiert und deterministisch die beste Kombination aus Flächendeckung und
-Gewichtstreue gewählt (kein RNG/GA). Die harten Regeln (Orientierung,
-`max_aspect_factor`, `gap_mm`, Ränder, nicht-destruktiver `<cutout>`) bleiben.
-Der klassische zeilen-/spaltenbündige Solver ist Fallback und Füllgrad-Schätzer
-der Pagination; die **zusammenhängenden Blöcke** der Stufe A bleiben (ein LPT-
-Experiment wurde verworfen: chronologische Mischung, nur ~70 % Füllgrad).
-Ergebnis im Nutzerbuch: Seite 9 jetzt 22.275 mm² (Groß) vs. 2× 7.556 mm²
-(Mittel), Seite 7 Groß 16.064/16.062 vs. Mittel 5.741 mm². Die Goldens
-(`layout_golden.json`, `minimal.data.mcf.xml`) wurden bewusst neu erzeugt.
-Details: [`docs/VALIDATION.md`](docs/VALIDATION.md) L1.6/L1.7.
-
 **Korrektur 2026-12-08, zweiter Teil (Lazy Loading, ausdrückliche
 Nutzer-Freigabe):** Der Nutzer möchte in der Sidebar **immer Previews** und
 den Download erst **beim Drop in die Sektion**; für HEIC „download + jpg

@@ -1,7 +1,7 @@
 # fotobuch — Plan v1
 
 > Eine schlanke Rust-Desktop-App, die Fotobücher als **dm/CEWE `.mcfx`-Projektdatei** erzeugt.
-> Sektionen → Bilder → Gewichte → automatische Anordnung → Preview → Export.
+> Sektionen → Bilder → relative Größen → automatische Anordnung → Preview → Export.
 > Keine Texte, keine Dekoration, keine alternativen Layouts; Bilder werden
 > nicht-destruktiv per `<cutout>`-Viewport in ihre Rahmen eingepasst.
 
@@ -23,7 +23,7 @@ rundherum (oben, unten, links/rechts daneben). Details in Kapitel 3c.
 
 **Neu (2026-12-06, Layout-Reform):** Harte **Seitenverhältnis-Regel** für alle
 Rahmen (`kernel::layout::frame_aspect_bounds`): kein Orientierungswechsel, Crop
-höchstens 1,5× über das native Maß. `Weight` bleibt Flächenschlüssel, wirkt aber
+höchstens 1,5× über das native Maß. `PhotoSize` bleibt Flächenschlüssel, wirkt aber
 **weich** innerhalb dieser Grenzen. Das mittige Falzbild **wächst adaptiv**, wenn
 wenige Restbilder da sind (bis zur vollen Nutzhöhe), und die Regionen drumherum
 sind nicht mehr breit-flach. Details in Kapitel 3 / 3c und `docs/VALIDATION.md`
@@ -119,6 +119,21 @@ oben rechts; Hover nennt den Partner und den Füllgradgewinn, ein Klick sendet
 `PhotosSwap` als **einen** Undo-Schritt. Die Reihenfolge bleibt bis zum Klick
 unverändert (L1.5); der Solver selbst ändert sich nicht, es gibt keine neuen
 Goldens. Details: [`docs/VALIDATION.md`](docs/VALIDATION.md) L1.23.
+
+**Neu (2026-12-14, ausdrückliche Nutzer-Freigabe): Relative Größen statt
+Gewichte.** Die Größenangabe pro Foto ist kein weicher Flächenschlüssel mehr,
+sondern ein Anteil der **Seitenmaße**, getrennt nach Bildorientierung: Hochkant
+bezieht sich auf die Nutzhöhe, Quer auf die Nutzbreite. `Full` (1,0) ist eine
+**fixe Constraint** — das Bild geht über die volle Achse, die andere Achse wird
+innerhalb der harten AR-Kappe gefüllt (Cover-Crop, nicht-destruktiv). Die
+kleineren Stufen `ThreeQuarter` (0,75), `Half` (0,5) und `Quarter` (0,25)
+bleiben weiche Flächenschlüssel. Ein `Full`-Foto bekommt in der Pagination eine
+eigene Seite; sind es mehr als Seiten vorhanden, werden Constraints
+deterministisch vom Buchende her zurückgenommen (kein Foto-Verlust, kein
+Quetschen). `Weight`/`Settings.ratios` und der Slice `weights` entfallen;
+alte `*.foto.json` laden die Gewichtsnamen über Serde-Aliase (`Large` → `Full`
+usw.). Der Slice `sizes` besitzt UI, Logik und Tests. Details:
+`docs/VALIDATION.md` L1.24.
 
 **Korrektur 2026-12-08, zweiter Teil (Lazy Loading, ausdrückliche
 Nutzer-Freigabe):** Der Nutzer möchte in der Sidebar **immer Previews** und
@@ -269,7 +284,7 @@ Reine Invarianten, vollständig headless prüfbar:
 - Golden-Tests: fester RNG-Seed ⇒ byte-identischer `LayoutPlan` gegen `validation/fixtures/`.
 - Keine Überlappung, alle Rects innerhalb `margin_mm` / `gutter_mm`, Abstände ≥ `gap_mm − ε`.
 - Kein Strecken: sichtbarer `<cutout>`-Ausschnitt hat das Rahmen-Seitenverhältnis, Bilddaten bleiben vollständig; **weiche Reihenfolge** (Beschluss 2026-12-03: grobe Seitenzuordnung, Tie-Break bei gleichen Gewichten — Größe hat Vorrang).
-- **Flächenverhältnis pro Foto innerhalb Toleranz seines `Weight`** (primärer Flächenschlüssel, pro Einzelblatt).
+- **Flächenverhältnis pro Foto innerhalb Toleranz seiner `PhotoSize`** (primärer Flächenschlüssel, pro Einzelblatt); `Full` zusätzlich als harte Constraint auf der vollen Nutzachse.
 - Jede der `pages` Einzelblätter gefüllt (außer explizit gepaddete Leerseiten).
 
 ### L2 — Export-Tasks (`slices/export_cewe`) — **agent-ausführbar**
@@ -333,7 +348,7 @@ keinem automatisierten „Done" auftauchen.
 |---|---|---|
 | Setup / Refactor / Config | L0 | `just check` Output im Commit |
 | Neuer Slice (UI + Persistenz) | L0 + `slice_boundaries` | L0-Output |
-| `sections` / `photos` / `weights` | L0 + Roundtrip `*.foto.json` | L0-Output + Serialisierungs-Test |
+| `sections` / `photos` / `sizes` | L0 + Roundtrip `*.foto.json` | L0-Output + Serialisierungs-Test |
 | `layout` / `preview` | L0 + **L1** | Golden-Snapshot (diffbar) |
 | `export_cewe` | L0 + **L2** + Oracle | `mcfx-check`-Report + Oracle-Log |
 | `page_mapper` (Einzelblatt→Spread) | L0 + L2 + **L3** | `probe_result.toml` mit `opened = true` |
@@ -377,9 +392,9 @@ implementiert**. Die `.mcfx`-Spezifikation stammt aus der Recherche zu
 // kernel/ — bewusst SEHR klein
 struct Book     { template: Option<PathBuf>, settings: Settings, sections: Vec<Section> }
 struct Section  { id, name: String, pages: u16, photos: Vec<Photo> }  // pages = EINZELBLÄTTER
-struct Photo    { id, path: PathBuf, px: (u32, u32), exif_rot: u16, weight: Weight, span: bool }
-enum  Weight    { Large, Medium, Small, Tiny }       // 5.0 / 3.0 / 1.0 / 0.5
-struct Settings { gap_mm, margin_mm, gutter_mm, min_slot_mm, ratios: [f64; 4] }
+struct Photo    { id, path: PathBuf, px: (u32, u32), exif_rot: u16, size: PhotoSize, span: bool }
+enum  PhotoSize { Full, ThreeQuarter, Half, Quarter } // Anteil 1.0 / 0.75 / 0.5 / 0.25 der Nutzachse
+struct Settings { gap_mm, margin_mm, gutter_mm, min_slot_mm }
 
 struct LayoutPlan { pages: Vec<PageLayout>, spans: Vec<SpanPlacement> }
 struct PageLayout { section_id, page_index: u16, areas: Vec<PlacedPhoto> }  // page_index = GLOBAL 1-basiert
@@ -398,7 +413,7 @@ Projektdatei `*.foto.json` — leichtgewichtig, **keine Bildkopien** (Pfade + `m
   "settings": { "gap_mm": 4.0, "margin_mm": 10.0, "gutter_mm": 12.0 },
   "sections": [
     { "id": "s1", "name": "Italien 2026", "pages": 6,
-      "photos": [ { "path": "C:/Bilder/IMG_001.jpg", "weight": "Large" } ] }
+      "photos": [ { "path": "C:/Bilder/IMG_001.jpg", "size": "Full" } ] }
   ]
 }
 ```
@@ -409,7 +424,7 @@ Projektdatei `*.foto.json` — leichtgewichtig, **keine Bildkopien** (Pfade + `m
 
 - **Stufe A — DP:** verteilt Fotos einer Sektion als zusammenhängende Blöcke auf ihre `pages`
   Einzelblätter. Die Blöcke erhalten die Reihenfolge als **grobe** Seitenzuordnung
-  (ein Bild weit nach hinten schieben ⇒ andere Seite). Ziel: Balance der **Gewichtssumme**
+  (ein Bild weit nach hinten schieben ⇒ andere Seite). Ziel: Balance der **Größensumme**
   pro Seite („Groß" braucht mehr Flächenbudget als „Klein"), dazu maximal belegte
   Foto-Fläche (Füllgrad, identisch zu Stufe B berechnet), Strafe für leere Seiten,
   1–8 Fotos/Seite, `min_slot_mm`. **Keine** Balance der Fotoanzahl mehr — Beschluss
@@ -419,26 +434,26 @@ Projektdatei `*.foto.json` — leichtgewichtig, **keine Bildkopien** (Pfade + `m
   in Zeilen zerlegt; alle Rahmen einer Zeile teilen **Höhe und Ober-/Unterkante**,
   zwischen Fotos und Zeilen liegt exakt `gap_mm`. **Harte Grenze zuerst:** für jeden
   Rahmen gilt `frame_aspect_bounds(a)` — kein Orientierungswechsel, höchstens 1,5×
-  flacher/höher als das native Bild (AGENTS.md §2). **Dann Gewicht:** Zeilenhöhe ∝
-  Gewichtssumme der Zeile, Rahmenbreite ∝ Gewicht des einzelnen Fotos; die Breiten
+  flacher/höher als das native Bild (AGENTS.md §2). **Dann Größe:** Zeilenhöhe ∝
+  Größensumme der Zeile, Rahmenbreite ∝ Größe des einzelnen Fotos; die Breiten
   werden per Wasserfüllung (λ-Bisektion) auf `[h·lo_i, h·hi_i]` geklemmt, damit die
   Zeile ihre Breite exakt füllt **und** die AR-Grenze hält. Ein Blatt mit nur einem
   Foto nutzt die volle Breite und so viel Höhe, wie die Grenze zulässt (≥ 90 %,
-  L1.10 angepasst). Innerhalb einer Seite wird **stabil nach Gewicht absteigend**
-  sortiert: Reihenfolge bleibt nur als Tie-Break bei gleichen Gewichten (weich).
+  L1.10 angepasst). Innerhalb einer Seite wird **stabil nach Größe absteigend**
+  sortiert: Reihenfolge bleibt nur als Tie-Break bei gleichen Größen (weich).
   `cover_crop_uv` (SPEC-11/19) setzt den zentrierten, **nicht-destruktiven**
   `<cutout>`-Ausschnitt. **Kein Strecken**, kein Mittelbalken; die Bilddaten bleiben
   vollständig in der BLOB-Zeile.
 - Die Partition wird **vollständig enumeriert** (alle zusammenhängenden
   Zeilen-Zerlegungen, ≤ 2⁷ = 128 Fälle bei ≤ 8 Fotos) und auf den **endgültigen**,
   per Wasserfüllung bestimmten Zeilenhöhen bewertet: minimiert werden Crop-Abweichung,
-  Abweichung der Breite vom Gewicht, Weißanteil und Abweichung der Zeilenhöhe vom
-  Gewichtsziel. Deterministisch, **kein GA/RNG**, reproduzierbare Golden-Tests.
+  Abweichung der Breite von der Größe, Weißanteil und Abweichung der Zeilenhöhe vom
+  Größenziel. Deterministisch, **kein GA/RNG**, reproduzierbare Golden-Tests.
   **Beschluss 2026-12-06:** Die strikte „Fläche ∝ Gewicht, unabhängig vom nativen
   Seitenverhältnis" (2026-12-03) ist abgelöst — sie erzwang genau die invertierten,
   flachen Rahmen aus dem Nutzerbefund. Gewicht bleibt sichtbar, wird aber von den
   AR-Grenzen gedeckelt. Siehe `docs/VALIDATION.md` L1.7 / L1.14.
-- Debounce 80 ms über `PhotosAdded | WeightChanged | PageCountChanged | SectionsReordered | GapChanged`.
+- Debounce 80 ms über `PhotosAdded | SizeSet | SizeBulkSet | PageCountChanged | SectionsReordered | GapChanged`.
 
 ## 3c — Doppelseiten & Streifen über die Falz (M4)
 
@@ -489,17 +504,17 @@ src/
    ├ project/          # new / open / save / autosave → *.foto.json
    ├ sections/         # anlegen, umbenennen, Drag&Drop-Reorder, Spinner „Seiten"
    ├ photos/           # rfd-Dialog, Dedupe, EXIF, Thumbnails, Bild-Reorder
-   ├ weights/          # 4-Wege-Toggle, Bulk-Set
+   ├ sizes/            # 4-Wege-Größenwahl, Bulk-Set
    ├ layout/           # solver.rs (pure, keine IO) · use_case.rs · goldens/
    ├ preview/          # canvas.rs · thumbcache.rs · ui.rs
    ├ export_cewe/      # s. Kapitel 5
-   └ settings/         # gap, margin, gutter, ratios, Template-Pfad
+   └ settings/         # gap, margin, gutter, Crop-Limit, Template-Pfad
 ```
 
 **Event-Fluss:**
 
 ```
-photos/sections/weights/settings ── Events ──▶ layout (Debounce)
+photos/sections/sizes/settings ── Events ──▶ layout (Debounce)
                                                   │ LayoutReady{ LayoutPlan }
                                       ┌───────────┴───────────┐
                                       ▼                       ▼

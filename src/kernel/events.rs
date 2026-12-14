@@ -5,7 +5,7 @@ use std::{path::PathBuf, sync::Arc};
 
 use crate::kernel::{
     layout::LayoutPlan,
-    model::{Book, CropCenter, ManualFrame, PhotoId, SectionId, Settings, SwapHint, Weight},
+    model::{Book, CropCenter, ManualFrame, PhotoId, PhotoSize, SectionId, Settings, SwapHint},
 };
 
 /// Dekodiertes Vorschaubild (256 px, RGBA8) aus dem Hintergrundthread.
@@ -111,11 +111,11 @@ pub enum Event {
     /// Vorschaubild ist fertig (vom `photos`-Thumb-Loader).
     ThumbnailReady(PhotoId, ThumbData),
 
-    // weights
-    /// Gewicht eines einzelnen Fotos setzen.
-    WeightSet(SectionId, PhotoId, Weight),
-    /// Gewicht aller Fotos einer Sektion setzen.
-    WeightBulkSet(SectionId, Weight),
+    // sizes
+    /// Relative Größe eines einzelnen Fotos setzen (Beschluss 2026-12-14).
+    SizeSet(SectionId, PhotoId, PhotoSize),
+    /// Relative Größe aller Fotos einer Sektion setzen.
+    SizeBulkSet(SectionId, PhotoSize),
 
     // crops
     /// Bildmittelpunkt im nicht-destruktiven Crop-Viewport setzen (SPEC-19).

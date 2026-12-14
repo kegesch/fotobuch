@@ -10,8 +10,8 @@ use crate::{
             PlacedPhoto, Rect,
         },
         model::{
-            Book, CropCenter, FrameSpace, ManualFrame, Photo, PhotoId, Section, SectionId,
-            Settings, Weight,
+            Book, CropCenter, FrameSpace, ManualFrame, Photo, PhotoId, PhotoSize, Section,
+            SectionId, Settings,
         },
     },
     slices::layout::{solver, solver::MAX_PHOTOS_PER_PAGE},
@@ -27,35 +27,35 @@ fn fixture(settings: Settings) -> Book {
         name: "Test".to_owned(),
         pages: 3,
         photos: vec![
-            photo("p1", 4000, 3000, Weight::Large),
-            photo("p2", 1000, 2000, Weight::Medium),
-            photo("p3", 2000, 2000, Weight::Small),
-            photo("p4", 3000, 1500, Weight::Tiny),
-            photo("p5", 1200, 800, Weight::Medium),
-            photo("p6", 640, 480, Weight::Large),
-            photo("p7", 2000, 1000, Weight::Small),
+            photo("p1", 4000, 3000, PhotoSize::Full),
+            photo("p2", 1000, 2000, PhotoSize::ThreeQuarter),
+            photo("p3", 2000, 2000, PhotoSize::Half),
+            photo("p4", 3000, 1500, PhotoSize::Quarter),
+            photo("p5", 1200, 800, PhotoSize::ThreeQuarter),
+            photo("p6", 640, 480, PhotoSize::Full),
+            photo("p7", 2000, 1000, PhotoSize::Half),
         ],
     });
     book
 }
 
-fn photo(id: &str, w: u32, h: u32, weight: Weight) -> Photo {
+fn photo(id: &str, w: u32, h: u32, size: PhotoSize) -> Photo {
     Photo {
         id: PhotoId::from_literal(id),
         path: format!("{id}.jpg").into(),
         px: (w, h),
         exif_rot: 0,
-        weight,
+        size,
         span: false,
         crop_center: CropCenter::default(),
         manual_frame: None,
     }
 }
 
-fn span_photo(id: &str, w: u32, h: u32, weight: Weight) -> Photo {
+fn span_photo(id: &str, w: u32, h: u32, size: PhotoSize) -> Photo {
     Photo {
         span: true,
-        ..photo(id, w, h, weight)
+        ..photo(id, w, h, size)
     }
 }
 
@@ -227,8 +227,8 @@ fn assert_invariants(book: &Book, plan: &LayoutPlan) {
                     .flat_map(|section| &section.photos)
                     .find(|photo| photo.id == area.photo_id)
                     .expect("Foto existiert im Buch")
-                    .weight
-                    .ratio(&book.settings)
+                    .size
+                    .ratio()
             })
             .collect();
         assert!(
@@ -376,7 +376,14 @@ fn more_photos_than_pages_are_distributed() {
         name: "viele".to_owned(),
         pages: 2,
         photos: (0..8)
-            .map(|i| photo(&format!("p{i}"), 1000 + i * 10, 800, Weight::Medium))
+            .map(|i| {
+                photo(
+                    &format!("p{i}"),
+                    1000 + i * 10,
+                    800,
+                    PhotoSize::ThreeQuarter,
+                )
+            })
             .collect(),
     });
     let plan = solver::solve(&book);
@@ -419,7 +426,9 @@ fn screenshot_book_keeps_all_invariants() {
         photos: px
             .iter()
             .enumerate()
-            .map(|(index, &(w, h))| photo(&format!("p{}", index + 1), w, h, Weight::Medium))
+            .map(|(index, &(w, h))| {
+                photo(&format!("p{}", index + 1), w, h, PhotoSize::ThreeQuarter)
+            })
             .collect(),
     });
     book.sections.push(Section {
@@ -445,18 +454,18 @@ fn screenshot_book_keeps_all_invariants() {
     }
 }
 
-/// Gewichte sind der **primäre Flächenschlüssel**: andere `ratios` müssen
-/// den Plan verändern und die Flächenanteile verschieben (Beschluss
-/// 2026-12-03; L1.7).
+/// Relative Größen sind der **Flächenschlüssel**: eine andere Größe muss den
+/// Plan verändern und die Flächenanteile verschieben (Beschluss 2026-12-14;
+/// L1.7 — `Settings.ratios` gibt es nicht mehr).
 #[test]
-fn weight_ratios_change_the_layout() {
+fn photo_sizes_change_the_layout() {
     let mut book = fixture(Settings::default());
     let default_plan = solver::solve(&book);
-    book.settings.ratios = [20.0, 3.0, 1.0, 0.5];
+    book.sections[0].photos[1].size = PhotoSize::Quarter;
     let changed_plan = solver::solve(&book);
     assert_ne!(
         default_plan, changed_plan,
-        "Gewichte muessen als Kostenterm wirken"
+        "Groessen muessen als Kostenterm wirken"
     );
     assert_invariants(&book, &changed_plan);
 }
@@ -474,10 +483,10 @@ fn extreme_aspects_never_invert_orientation() {
         name: "Extreme".to_owned(),
         pages: 1,
         photos: vec![
-            photo("tiny_wide", 3000, 1000, Weight::Tiny),
-            photo("large_tall", 1000, 3000, Weight::Large),
-            photo("medium", 2000, 2000, Weight::Medium),
-            photo("small", 1000, 1000, Weight::Small),
+            photo("tiny_wide", 3000, 1000, PhotoSize::Quarter),
+            photo("large_tall", 1000, 3000, PhotoSize::Full),
+            photo("medium", 2000, 2000, PhotoSize::ThreeQuarter),
+            photo("small", 1000, 1000, PhotoSize::Half),
         ],
     });
     let plan = solver::solve(&book);
@@ -507,11 +516,11 @@ fn extreme_aspects_never_invert_orientation() {
         "extreme Seite nur {:.1} % gefüllt",
         covered / usable.area() * 100.0
     );
-    // Gewicht bleibt ein Kostenterm, auch wenn die AR-Grenze die Fläche
-    // deckelt: eine Ratio-Änderung muss den Plan verändern.
-    book.settings.ratios = [20.0, 3.0, 1.0, 0.5];
+    // Größe bleibt ein Kostenterm, auch wenn die AR-Grenze die Fläche
+    // deckelt: eine Größenänderung muss den Plan verändern.
+    book.sections[0].photos[2].size = PhotoSize::Quarter;
     let changed = solver::solve(&book);
-    assert_ne!(plan, changed, "Gewicht wirkt auch bei extremen Aspekten");
+    assert_ne!(plan, changed, "Größe wirkt auch bei extremen Aspekten");
     assert_invariants(&book, &changed);
 }
 
@@ -524,20 +533,22 @@ fn frame_area_follows_weight_for_comparable_aspects() {
     book.sections.push(Section {
         id: SectionId::from_literal("s1"),
         name: "Groesse".to_owned(),
-        pages: 1,
+        // Das `Full`-Foto bekommt eine eigene Seite; die drei kleineren
+        // teilen sich die zweite (Beschluss 2026-12-14).
+        pages: 2,
         photos: vec![
-            photo("large", 1200, 900, Weight::Large),
-            photo("medium", 1200, 900, Weight::Medium),
-            photo("small", 1200, 900, Weight::Small),
-            photo("tiny", 1200, 900, Weight::Tiny),
+            photo("large", 1200, 900, PhotoSize::Full),
+            photo("medium", 1200, 900, PhotoSize::ThreeQuarter),
+            photo("small", 1200, 900, PhotoSize::Half),
+            photo("tiny", 1200, 900, PhotoSize::Quarter),
         ],
     });
     let plan = solver::solve(&book);
     assert_invariants(&book, &plan);
     let area_of = |id: &str| -> f64 {
-        plan.pages[0]
-            .areas
+        plan.pages
             .iter()
+            .flat_map(|page| &page.areas)
             .find(|area| area.photo_id == PhotoId::from_literal(id))
             .expect("Foto platziert")
             .rect_mm
@@ -561,10 +572,10 @@ fn frame_area_follows_weight_for_comparable_aspects() {
         large > tiny * 2.0,
         "Groß deutlich größer als Sehr klein: {large:.0} vs {tiny:.0}"
     );
-    // Gewicht bleibt Kostenterm: eine Ratio-Änderung verschiebt den Plan.
-    book.settings.ratios = [20.0, 3.0, 1.0, 0.5];
+    // Größe bleibt Kostenterm: eine Größenänderung verschiebt den Plan.
+    book.sections[0].photos[1].size = PhotoSize::Quarter;
     let changed = solver::solve(&book);
-    assert_ne!(plan, changed, "Gewicht verändert den Plan");
+    assert_ne!(plan, changed, "Größe verändert den Plan");
     assert_invariants(&book, &changed);
 }
 
@@ -579,7 +590,7 @@ fn single_photo_fills_its_slot() {
         id: SectionId::from_literal("s1"),
         name: "einzeln".to_owned(),
         pages: 1,
-        photos: vec![photo("p1", 4000, 3000, Weight::Large)],
+        photos: vec![photo("p1", 4000, 3000, PhotoSize::Full)],
     });
     let plan = solver::solve(&book);
     assert_invariants(&book, &plan);
@@ -610,7 +621,7 @@ fn higher_crop_limit_allows_three_portraits_to_fill_the_height() {
         name: "Hochformate".to_owned(),
         pages: 1,
         photos: (0..3)
-            .map(|index| photo(&format!("p{index}"), 3000, 4000, Weight::Medium))
+            .map(|index| photo(&format!("p{index}"), 3000, 4000, PhotoSize::ThreeQuarter))
             .collect(),
     });
     let usable = solver::usable_rect(&book.settings, 1);
@@ -668,10 +679,10 @@ fn columns_beat_rows_on_mixed_pages() {
         name: "Gemischt".to_owned(),
         pages: 1,
         photos: vec![
-            photo("large_tall", 1000, 2000, Weight::Large),
-            photo("medium_tall", 1200, 1800, Weight::Medium),
-            photo("small_square", 1400, 1400, Weight::Small),
-            photo("tiny_wide", 2000, 1000, Weight::Tiny),
+            photo("large_tall", 1000, 2000, PhotoSize::Full),
+            photo("medium_tall", 1200, 1800, PhotoSize::ThreeQuarter),
+            photo("small_square", 1400, 1400, PhotoSize::Half),
+            photo("tiny_wide", 2000, 1000, PhotoSize::Quarter),
         ],
     });
     let usable = solver::usable_rect(&book.settings, 1);
@@ -746,7 +757,7 @@ fn compressed_pages_use_a_real_crop_viewport() {
         name: "Hochformate".to_owned(),
         pages: 1,
         photos: (0..6)
-            .map(|index| photo(&format!("p{index}"), 500, 1000, Weight::Medium))
+            .map(|index| photo(&format!("p{index}"), 500, 1000, PhotoSize::ThreeQuarter))
             .collect(),
     });
     let plan = solver::solve(&book);
@@ -843,7 +854,7 @@ fn pagination_balances_weight_sums_instead_of_photo_counts() {
     let weights: Vec<f64> = book.sections[0]
         .photos
         .iter()
-        .map(|photo| photo.weight.ratio(&book.settings))
+        .map(|photo| photo.size.ratio())
         .collect();
     let sums: Vec<f64> = blocks
         .iter()
@@ -875,7 +886,7 @@ fn reordering_to_the_far_end_moves_a_photo_to_another_page() {
         name: "Reihenfolge".to_owned(),
         pages: 2,
         photos: (0..4)
-            .map(|index| photo(&format!("p{index}"), 1200, 800, Weight::Medium))
+            .map(|index| photo(&format!("p{index}"), 1200, 800, PhotoSize::ThreeQuarter))
             .collect(),
     });
     let page_of = |plan: &LayoutPlan, id: &str| -> u16 {
@@ -933,12 +944,12 @@ fn property_invariants_hold_for_random_books() {
         book.settings.gutter_mm = (rng.next() % 250) as f64 / 10.0;
         let photos = (0..photo_count)
             .map(|index| {
-                let weight = Weight::all()[(rng.next() % 4) as usize];
+                let ratio = PhotoSize::all()[(rng.next() % 4) as usize];
                 photo(
                     &format!("r{case}-{index}"),
                     400 + (rng.next() % 4000) as u32,
                     300 + (rng.next() % 3000) as u32,
-                    weight,
+                    ratio,
                 )
             })
             .collect();
@@ -971,12 +982,12 @@ fn property_band_books_keep_every_photo_and_frame_aspects() {
         book.settings.gutter_mm = (rng.next() % 200) as f64 / 10.0;
         let mut photos: Vec<Photo> = (0..photo_count)
             .map(|index| {
-                let weight = Weight::all()[(rng.next() % 4) as usize];
+                let ratio = PhotoSize::all()[(rng.next() % 4) as usize];
                 photo(
                     &format!("b{case}-{index}"),
                     300 + (rng.next() % 4000) as u32,
                     300 + (rng.next() % 4000) as u32,
-                    weight,
+                    ratio,
                 )
             })
             .collect();
@@ -1066,7 +1077,7 @@ fn manual_frame_is_preserved_while_other_photos_reflow() {
                     &format!("m{index}"),
                     1200 + u32::try_from(index * 100).unwrap_or(0),
                     900,
-                    Weight::all()[index % 4],
+                    PhotoSize::all()[index % 4],
                 )
             })
             .collect(),
@@ -1095,7 +1106,7 @@ fn manual_resize_changes_the_crop_size_without_stretching() {
         id: SectionId::from_literal("s1"),
         name: "Crop".to_owned(),
         pages: 1,
-        photos: vec![photo("p", 1200, 900, Weight::Large)],
+        photos: vec![photo("p", 1200, 900, PhotoSize::Full)],
     });
     book.sections[0].photos[0].manual_frame = Some(page_frame(Rect::new(22.0, 22.0, 166.0, 83.0)));
     let plan = solver::solve(&book);
@@ -1119,7 +1130,7 @@ fn oversized_manual_frame_is_kept_and_all_photos_are_still_placed() {
         name: "Zu groß".to_owned(),
         pages: 1,
         photos: (0..4)
-            .map(|index| photo(&format!("p{index}"), 1200, 900, Weight::Medium))
+            .map(|index| photo(&format!("p{index}"), 1200, 900, PhotoSize::ThreeQuarter))
             .collect(),
     });
     let manual = Rect::new(10.0, 10.0, 190.0, 190.0);
@@ -1149,7 +1160,7 @@ fn resizing_one_manual_frame_keeps_all_other_manual_frames() {
         name: "Manual".to_owned(),
         pages: 1,
         photos: (0..8)
-            .map(|index| photo(&format!("p{index}"), 1200, 900, Weight::Medium))
+            .map(|index| photo(&format!("p{index}"), 1200, 900, PhotoSize::ThreeQuarter))
             .collect(),
     });
     let first = Rect::new(25.0, 25.0, 60.0, 45.0);
@@ -1188,8 +1199,8 @@ fn manual_frame_is_not_capped_by_the_auto_layout_setting() {
         name: "Manuell breit".to_owned(),
         pages: 1,
         photos: vec![
-            photo("wide", 1200, 900, Weight::Large),
-            photo("other", 1200, 900, Weight::Small),
+            photo("wide", 1200, 900, PhotoSize::Full),
+            photo("other", 1200, 900, PhotoSize::Half),
         ],
     });
     let extreme = Rect::new(25.0, 25.0, 160.0, 30.0);
@@ -1211,9 +1222,9 @@ fn conflicting_manual_frames_never_overlap() {
         name: "Konflikt".to_owned(),
         pages: 1,
         photos: vec![
-            photo("a", 1200, 900, Weight::Large),
-            photo("b", 1200, 900, Weight::Medium),
-            photo("c", 1200, 900, Weight::Small),
+            photo("a", 1200, 900, PhotoSize::Full),
+            photo("b", 1200, 900, PhotoSize::ThreeQuarter),
+            photo("c", 1200, 900, PhotoSize::Half),
         ],
     });
     let rect = Rect::new(30.0, 30.0, 100.0, 50.0);
@@ -1242,7 +1253,7 @@ fn several_manual_frames_keep_gaps_to_each_other_and_to_auto_frames() {
         name: "Mehrere Rahmen".to_owned(),
         pages: 1,
         photos: (0..6)
-            .map(|index| photo(&format!("p{index}"), 1200, 900, Weight::Medium))
+            .map(|index| photo(&format!("p{index}"), 1200, 900, PhotoSize::ThreeQuarter))
             .collect(),
     });
     for (index, rect) in [
@@ -1271,7 +1282,7 @@ fn manual_frame_follows_its_photo_when_pagination_changes_the_page() {
         name: "Seitenwechsel".to_owned(),
         pages: 2,
         photos: (0..4)
-            .map(|index| photo(&format!("p{index}"), 1200, 900, Weight::Medium))
+            .map(|index| photo(&format!("p{index}"), 1200, 900, PhotoSize::ThreeQuarter))
             .collect(),
     });
     let rect = Rect::new(22.0, 22.0, 120.0, 60.0);
@@ -1414,9 +1425,9 @@ fn manual_span_frame_is_used_and_keeps_all_other_photos_around_it() {
 
 fn book_with_span(pages: u16, normal_count: usize) -> Book {
     let mut photos: Vec<Photo> = (0..normal_count)
-        .map(|index| photo(&format!("p{index}"), 1000, 800, Weight::Medium))
+        .map(|index| photo(&format!("p{index}"), 1000, 800, PhotoSize::ThreeQuarter))
         .collect();
-    photos.push(span_photo("big", 3000, 1000, Weight::Large));
+    photos.push(span_photo("big", 3000, 1000, PhotoSize::Full));
     let mut book = Book::new();
     book.settings = Settings::default();
     book.sections.push(Section {
@@ -1468,10 +1479,10 @@ fn spanning_photo_keeps_a_normal_aspect_ratio_and_sits_centred() {
         name: "Normales Foto".to_owned(),
         pages: 3,
         photos: vec![
-            photo("p1", 1200, 900, Weight::Medium),
-            span_photo("span", 1200, 900, Weight::Large),
-            photo("p2", 1000, 1000, Weight::Medium),
-            photo("p3", 1000, 1000, Weight::Small),
+            photo("p1", 1200, 900, PhotoSize::ThreeQuarter),
+            span_photo("span", 1200, 900, PhotoSize::Full),
+            photo("p2", 1000, 1000, PhotoSize::ThreeQuarter),
+            photo("p3", 1000, 1000, PhotoSize::Half),
         ],
     });
     let plan = solver::solve(&book);
@@ -1510,7 +1521,7 @@ fn panorama_is_wider_than_a_normal_photo() {
         id: SectionId::from_literal("s1"),
         name: "Panorama".to_owned(),
         pages: 3,
-        photos: vec![span_photo("wide", 3000, 1000, Weight::Large)],
+        photos: vec![span_photo("wide", 3000, 1000, PhotoSize::Full)],
     });
     let wide = solver::solve(&book).spans[0].rect_mm.w;
     book.sections[0].photos[0].px = (1200, 900);
@@ -1596,8 +1607,8 @@ fn band_pages_wrap_the_image_with_photos() {
                     .flat_map(|section| &section.photos)
                     .find(|photo| photo.id == area.photo_id)
                     .expect("Foto existiert im Buch")
-                    .weight
-                    .ratio(&book.settings)
+                    .size
+                    .ratio()
             })
             .collect();
         assert!(
@@ -1620,9 +1631,9 @@ fn few_photos_still_fill_top_and_bottom_rows() {
     let mut book = Book::new();
     book.settings = Settings::default();
     let mut photos: Vec<Photo> = (0..6)
-        .map(|index| photo(&format!("p{index}"), 1200, 900, Weight::Medium))
+        .map(|index| photo(&format!("p{index}"), 1200, 900, PhotoSize::ThreeQuarter))
         .collect();
-    photos.push(span_photo("span", 1200, 900, Weight::Large));
+    photos.push(span_photo("span", 1200, 900, PhotoSize::Full));
     book.sections.push(Section {
         id: SectionId::from_literal("s1"),
         name: "Wenige Fotos".to_owned(),
@@ -1671,9 +1682,9 @@ fn photos_fill_both_sides_of_a_normal_band() {
     let mut book = Book::new();
     book.settings = Settings::default();
     let mut photos: Vec<Photo> = (0..12)
-        .map(|index| photo(&format!("p{index}"), 1200, 900, Weight::Medium))
+        .map(|index| photo(&format!("p{index}"), 1200, 900, PhotoSize::ThreeQuarter))
         .collect();
-    photos.push(span_photo("span", 1200, 900, Weight::Large));
+    photos.push(span_photo("span", 1200, 900, PhotoSize::Full));
     book.sections.push(Section {
         id: SectionId::from_literal("s1"),
         name: "Mittiges 4:3-Bild".to_owned(),
@@ -1741,9 +1752,9 @@ fn band_grows_adaptively_with_the_number_of_surrounding_photos() {
         let mut book = Book::new();
         book.settings = Settings::default();
         let mut photos: Vec<Photo> = (0..normal)
-            .map(|index| photo(&format!("p{index}"), 1200, 900, Weight::Medium))
+            .map(|index| photo(&format!("p{index}"), 1200, 900, PhotoSize::ThreeQuarter))
             .collect();
-        photos.push(span_photo("span", 1200, 900, Weight::Large));
+        photos.push(span_photo("span", 1200, 900, PhotoSize::Full));
         book.sections.push(Section {
             id: SectionId::from_literal("s1"),
             name: "Wachstum".to_owned(),
@@ -1815,9 +1826,9 @@ fn portrait_photo_never_gets_a_flat_frame_around_the_band() {
     let mut book = Book::new();
     book.settings = Settings::default();
     let mut photos: Vec<Photo> = (0..8)
-        .map(|index| photo(&format!("p{index}"), 1000, 2000, Weight::Medium))
+        .map(|index| photo(&format!("p{index}"), 1000, 2000, PhotoSize::ThreeQuarter))
         .collect();
-    photos.push(span_photo("span", 1200, 900, Weight::Large));
+    photos.push(span_photo("span", 1200, 900, PhotoSize::Full));
     book.sections.push(Section {
         id: SectionId::from_literal("s1"),
         name: "Hochkant".to_owned(),
@@ -1833,6 +1844,66 @@ fn portrait_photo_never_gets_a_flat_frame_around_the_band() {
                 "Hochkantbild {} im Querformat-Rahmen {:.3}",
                 area.photo_id.as_str(),
                 area.rect_mm.aspect()
+            );
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// L1.24 — Relative Größen (Beschluss 2026-12-14)
+// ---------------------------------------------------------------------------
+
+/// `Full` spannt bei Hochkant die volle Nutzhöhe und bei Quer die volle
+/// Nutzbreite. Die andere Achse bleibt innerhalb der harten AR-Grenzen.
+#[test]
+fn full_size_spans_the_entire_page_axis() {
+    let usable = solver::usable_rect(&Settings::default(), 1);
+    for (portrait, expected_axis) in [(true, usable.h), (false, usable.w)] {
+        let mut book = Book::new();
+        let px = if portrait { (900, 1200) } else { (1200, 900) };
+        book.sections.push(Section {
+            id: SectionId::from_literal("s1"),
+            name: "Full".to_owned(),
+            pages: 1,
+            photos: vec![photo("full", px.0, px.1, PhotoSize::Full)],
+        });
+        let plan = solver::solve(&book);
+        assert_invariants(&book, &plan);
+        let rect = plan.pages[0].areas[0].rect_mm;
+        let actual = if portrait { rect.h } else { rect.w };
+        assert!(
+            (actual - expected_axis).abs() < EPS,
+            "volle Achse nicht erreicht: {actual:.1} vs {expected_axis:.1}"
+        );
+        let source = book.sections[0].photos[0].aspect_ratio();
+        let (lo, hi) = frame_aspect_bounds_with_cap(source, book.settings.max_aspect_factor);
+        assert!(rect.aspect() >= lo - EPS && rect.aspect() <= hi + EPS);
+    }
+}
+
+/// Mehr `Full`-Constraints als Seiten: die überschüssigen werden zurückgenommen
+/// (kein Foto-Verlust, keine Quetsch-Rahmen unter `min_slot_mm`).
+#[test]
+fn excess_full_constraints_are_relaxed_without_losing_photos() {
+    let mut book = Book::new();
+    book.sections.push(Section {
+        id: SectionId::from_literal("s1"),
+        name: "Zu viele".to_owned(),
+        pages: 1,
+        photos: (0..3)
+            .map(|index| photo(&format!("p{index}"), 1200, 900, PhotoSize::Full))
+            .collect(),
+    });
+    let plan = solver::solve(&book);
+    assert_eq!(plan.photo_count(), 3, "alle Fotos platziert");
+    assert_invariants(&book, &plan);
+    for page in &plan.pages {
+        for area in &page.areas {
+            assert!(
+                area.rect_mm.w >= book.settings.min_slot_mm - EPS
+                    && area.rect_mm.h >= book.settings.min_slot_mm - EPS,
+                "Foto in einen Reststreifen gequetscht: {:?}",
+                area.rect_mm
             );
         }
     }

@@ -7,7 +7,7 @@ use std::fs;
 use crate::{
     kernel::{
         layout::LayoutPlan,
-        model::{Book, CropCenter, Photo, PhotoId, Section, SectionId, Settings, Weight},
+        model::{Book, CropCenter, Photo, PhotoId, PhotoSize, Section, SectionId, Settings},
     },
     slices::{
         export_cewe::{fixture, page_mapper, template, use_case, verify},
@@ -36,7 +36,7 @@ fn book_with_pages(dir: &Path, pages: u16) -> Book {
                 path,
                 px: (64, 64),
                 exif_rot: 0,
-                weight: Weight::Medium,
+                size: PhotoSize::ThreeQuarter,
                 span: false,
                 crop_center: CropCenter::default(),
                 manual_frame: None,

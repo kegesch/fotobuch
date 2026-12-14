@@ -5,7 +5,8 @@ use crate::{
         events::Event,
         layout::Rect,
         model::{
-            Book, CropCenter, FrameSpace, ManualFrame, Photo, PhotoId, Section, SectionId, Weight,
+            Book, CropCenter, FrameSpace, ManualFrame, Photo, PhotoId, PhotoSize, Section,
+            SectionId,
         },
         state::AppState,
     },
@@ -26,7 +27,7 @@ fn state() -> AppState {
             path: "bild.jpg".into(),
             px: (1000, 500),
             exif_rot: 0,
-            weight: Weight::Medium,
+            size: PhotoSize::ThreeQuarter,
             span: false,
             crop_center: CropCenter::default(),
             manual_frame: None,

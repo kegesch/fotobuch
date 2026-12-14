@@ -13,7 +13,7 @@
 
 Eine schlanke **Rust-Desktop-App** (egui/eframe), die Fotobücher als **dm/CEWE `.mcfx`**
 erzeugt. Ablauf: Sektionen anlegen → Bilder von der Platte wählen → Reihenfolge (Bilder und
-Sektionen) → Seitenanzahl pro Sektion → Gewicht pro Bild (`Groß / Mittel / Klein / Sehr klein`)
+Sektionen) → Seitenanzahl pro Sektion → relative Größe pro Bild (`Ganz / Dreiviertel / Halb / Viertel`, bezogen auf die Seitenmaße)
 → automatische Anordnung → Preview → `.mcfx`-Export.
 
 Architektur: **Vertical Slice Architecture**. Entscheidungen: Einzelblatt als Seiteneinheit,
@@ -103,7 +103,7 @@ sie wieder manuell. Alte Projekte ohne `embedded_template` laden weiterhin.
   darf beliebig vom nativen Seitenverhältnis abweichen" bleibt damit für
   **manuelle Rahmen** in Kraft, für das Auto-Layout aufgehoben. Der
   `<cutout>` bleibt in beiden Fällen nicht-destruktiv und verschiebbar;
-  `Weight` wirkt im Auto-Layout als Flächenschlüssel nur **weich** innerhalb
+  `PhotoSize` wirkt im Auto-Layout als Flächenschlüssel nur **weich** innerhalb
   dieser Grenzen (ersetzt die strikte „Fläche ∝ Gewicht, unabhängig vom
   Seitenverhältnis" von 2026-12-03). Siehe `docs/VALIDATION.md` L1.14.
 - ❌ Keine Texte, Überschriften, Hintergründe, Cliparts, Rahmen, Schatten, Masken,
@@ -145,7 +145,7 @@ src/slices/<name>/ ui.rs · use_case.rs · store.rs · mod.rs · tests/
 - **Domain rechnet in mm (`f64`)**. Die Umrechnung `× 10` in 0,1-mm-CEWE-Einheiten passiert
   **ausschließlich** in `slices/export_cewe/page_mapper.rs`.
 - Float-Vergleiche immer mit ε (`clippy::float_cmp = warn`).
-- `Weight`-Ratios: `Large 5.0 / Medium 3.0 / Small 1.0 / Tiny 0.5`, konfigurierbar in `Settings`. Sie wirken als **weicher** Flächenschlüssel, gedeckelt durch `frame_aspect_bounds_with_cap` (Beschluss 2026-12-06 / 2026-12-13).
+- Relative `PhotoSize` statt Gewichte (Beschluss 2026-12-14, ausdrückliche Nutzer-Freigabe): `Full 1,0 / ThreeQuarter 0,75 / Half 0,5 / Quarter 0,25` als Anteil der **längeren Nutzachse des Blatts** — Hochkant = Nutzhöhe, Quer = Nutzbreite. Die drei kleineren Stufen wirken als **weicher** Flächenschlüssel, gedeckelt durch `frame_aspect_bounds_with_cap`. `Full` ist eine **fixe Constraint** (volle Achse, Cover-Crop innerhalb der harten Kappe) und bekommt eine eigene Seite; reichen die Seiten nicht, wird der Constraint deterministisch vom Buchende her zurückgenommen. Alte `*.foto.json` laden die Gewichtsnamen über Serde-Aliase. `Settings.ratios` entfällt. Siehe `docs/VALIDATION.md` L1.24.
 - **Auto-Layout (Beschluss 2026-12-13, ausdrückliche Nutzer-Freigabe):** Stufe B prüft pro Rechteck **Zeilen- und Spalten-Partitionen** mit derselben Kostenfunktion und wählt deterministisch die bessere (kein RNG, kein GA). Der `max_aspect_factor` betrifft **nur** das Auto-Layout; manuell gezogene Rahmen haben keine Crop-Kappe und werden beim Neuarrangieren anderer Fotos nie verworfen (ein schmaler Auto-Rahmen darf keinen Total-Fallback auslösen). Spalten sind das transponierte Dual: gemeinsame Breite, Höhen wassergefüllt innerhalb der AR-Grenzen, `gap_mm` in beiden Achsen. Bündigkeit heißt jetzt: durchgehende Zeilenlinien **oder** durchgehende Spaltenlinien (L1.6). Orientierung, AR-Cap und nicht-destruktiver `<cutout>` bleiben unverändert.
 - `gutter_mm` (Innenrand zur Falz) ist ein eigener Wert, nicht identisch mit `margin_mm`.
 - **Doppelseiten (SPEC-08):** `kernel::layout::spread_indices` ist die einzige Quelle der Wahrheit
@@ -228,7 +228,7 @@ Details in [`docs/SETUP.md`](docs/SETUP.md) §0.)
 ### L1 — Layout/Preview-Tasks
 Golden-Tests mit festem Seed, Invarianten: keine Überlappung, Rects innerhalb
 `margin_mm`/`gutter_mm`, Abstände ≥ `gap_mm − ε`, **kein Strecken** (Cutout-Ausschnitt hat das
-Rahmen-Seitenverhältnis, Bilddaten vollständig), **Gewicht vor Reihenfolge**
+Rahmen-Seitenverhältnis, Bilddaten vollständig), **Größe vor Reihenfolge**
 (Beschluss 2026-12-03): Gewichtsflächen within tolerance, Reihenfolge nur noch
 **weich** (grob: Seitenzuordnung via zusammenhängende Blöcke; fein: Tie-Break
 innerhalb gleicher Gewichte). Siehe `docs/VALIDATION.md` L1.5 / L1.7.

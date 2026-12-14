@@ -12,5 +12,5 @@ pub mod preview;
 pub mod project;
 pub mod sections;
 pub mod settings;
+pub mod sizes;
 pub mod spans;
-pub mod weights;

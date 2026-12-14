@@ -10,8 +10,10 @@
 //! * `free_ratio` = Anteil der Nutzfläche ohne Bildrahmen,
 //! * `crop_loss_ratio` = `1 - uv.w * uv.h` pro Foto, also der Anteil des
 //!   Quellbilds, den der zentrierte `<cutout>`-Viewport nicht zeigt
-//!   (zusätzlich gewichtet mit `Weight::ratio`, damit „Groß" mehr zählt),
-//! * `weight_deviation` / `order_deviation` für die übrigen Randbedingungen.
+//!   (zusätzlich gewichtet mit `PhotoSize::ratio`, damit „Ganz" mehr zählt),
+//! * `weight_deviation` / `order_deviation` für die übrigen Randbedingungen
+//!   (der Name `weight_deviation` ist historisch: gemessen wird die Abweichung
+//!   der Fläche von der **relativen Größe**).
 //!
 //! Für ein Bild mit nativem Verhältnis `a` im Rahmen `f = w/h` gilt exakt
 //! `sichtbar = min(f/a, a/f)`, also `Verlust = 1 - min(f/a, a/f)`. Bei der
@@ -46,12 +48,12 @@ pub struct LayoutMetrics {
     /// Mittlerer Verlust an sichtbarer Bildfläche über alle platzierten
     /// Fotos: `1 - uv.w * uv.h` mit `uv = cover_crop_uv(rect, a)`.
     pub crop_loss_ratio: f64,
-    /// Dasselbe, gewichtet mit `Weight::ratio` — „Groß" zählt mehr als „Klein".
+    /// Dasselbe, gewichtet mit `PhotoSize::ratio` — „Groß" zählt mehr als „Klein".
     pub weighted_crop_loss_ratio: f64,
     /// Größter Crop-Verlust eines einzelnen Fotos (Ausreißer sichtbar machen).
     pub max_crop_loss: f64,
     /// Total-Variation zwischen tatsächlichen Flächenanteilen und den
-    /// `Weight`-Ratios, gemittelt über die Seiten (0 = exakt proportional).
+    /// `PhotoSize`-Ratios, gemittelt über die Seiten (0 = exakt proportional).
     pub weight_deviation: f64,
     /// Anteil invertierter Foto-Paare bei der **Seitenzuordnung** (weiche
     /// Reihenfolge, L1.5). Die Reihenfolge *innerhalb* einer Seite ist bewusst
@@ -72,7 +74,7 @@ pub struct LayoutMetrics {
 pub struct FitnessWeights {
     pub free: f64,
     pub crop: f64,
-    pub weight: f64,
+    pub size: f64,
     pub order: f64,
 }
 
@@ -80,7 +82,7 @@ pub struct FitnessWeights {
 pub const DEFAULT_FITNESS_WEIGHTS: FitnessWeights = FitnessWeights {
     free: 1.0,
     crop: 1.0,
-    weight: 0.25,
+    size: 0.25,
     order: 0.10,
 };
 
@@ -92,7 +94,7 @@ impl LayoutMetrics {
     pub fn fitness(&self, weights: &FitnessWeights) -> f64 {
         weights.free * self.free_ratio
             + weights.crop * self.weighted_crop_loss_ratio
-            + weights.weight * self.weight_deviation
+            + weights.size * self.weight_deviation
             + weights.order * self.order_deviation
     }
 
@@ -120,7 +122,7 @@ pub fn pareto_front(points: &[(f64, f64)]) -> Vec<bool> {
         .collect()
 }
 
-/// Summe der Crop-Verluste, einmal ungewichtet und einmal nach `Weight`.
+/// Summe der Crop-Verluste, einmal ungewichtet und einmal nach `PhotoSize`.
 #[derive(Default)]
 struct CropTotals {
     loss_sum: f64,
@@ -131,14 +133,14 @@ struct CropTotals {
 }
 
 impl CropTotals {
-    fn add(&mut self, rect: Rect, photo: &Photo, settings: &Settings) {
+    fn add(&mut self, rect: Rect, photo: &Photo) {
         let uv = cover_crop_uv(rect, photo.aspect_ratio());
         let visible = (uv.w * uv.h).clamp(0.0, 1.0);
         let loss = 1.0 - visible;
-        let weight = photo.weight.ratio(settings).max(0.01);
+        let ratio = photo.size.ratio().max(0.01);
         self.loss_sum += loss;
-        self.weighted_sum += weight * loss;
-        self.weight_total += weight;
+        self.weighted_sum += ratio * loss;
+        self.weight_total += ratio;
         self.max_loss = self.max_loss.max(loss);
         self.count += 1;
     }
@@ -232,13 +234,13 @@ pub fn measure(book: &Book, plan: &LayoutPlan) -> LayoutMetrics {
     for page in &plan.pages {
         for area in &page.areas {
             if let Some(photo) = photos.get(&area.photo_id).copied() {
-                crop.add(area.rect_mm, photo, &book.settings);
+                crop.add(area.rect_mm, photo);
             }
         }
     }
     for span in &plan.spans {
         if let Some(photo) = photos.get(&span.photo_id).copied() {
-            crop.add(span.rect_mm, photo, &book.settings);
+            crop.add(span.rect_mm, photo);
         }
     }
     let crop_loss_ratio = if crop.count == 0 {
@@ -267,9 +269,9 @@ pub fn measure(book: &Book, plan: &LayoutPlan) -> LayoutMetrics {
         let mut weight_total = 0.0;
         for area in &page.areas {
             if let Some(photo) = photos.get(&area.photo_id).copied() {
-                let weight = photo.weight.ratio(&book.settings).max(0.01);
-                weight_total += weight;
-                shares.push((area.rect_mm.area() / area_total, weight));
+                let ratio = photo.size.ratio().max(0.01);
+                weight_total += ratio;
+                shares.push((area.rect_mm.area() / area_total, ratio));
             }
         }
         if weight_total <= EPS {
@@ -278,7 +280,7 @@ pub fn measure(book: &Book, plan: &LayoutPlan) -> LayoutMetrics {
         // Total-Variation: 0..1, 0 = Fläche exakt proportional zum Gewicht.
         let tv = shares
             .iter()
-            .map(|(actual, weight)| (actual - weight / weight_total).abs())
+            .map(|(actual, ratio)| (actual - ratio / weight_total).abs())
             .sum::<f64>()
             * 0.5;
         deviation_sum += tv.clamp(0.0, 1.0);
@@ -345,7 +347,7 @@ mod tests {
     use super::*;
     use crate::kernel::{
         layout::{PageLayout, PlacedPhoto},
-        model::{CropCenter, Section, SectionId, Weight},
+        model::{CropCenter, PhotoSize, Section, SectionId},
     };
 
     fn square_book() -> Book {
@@ -359,7 +361,7 @@ mod tests {
                 path: "p1.jpg".into(),
                 px: (1000, 1000),
                 exif_rot: 0,
-                weight: Weight::Medium,
+                size: PhotoSize::ThreeQuarter,
                 span: false,
                 crop_center: CropCenter::default(),
                 manual_frame: None,

@@ -1221,7 +1221,7 @@ mod tests {
             path: std::path::PathBuf::from("bild.jpg"),
             px,
             exif_rot,
-            weight: crate::kernel::model::Weight::Medium,
+            size: crate::kernel::model::PhotoSize::ThreeQuarter,
             span: false,
             crop_center: CropCenter::default(),
             manual_frame: None,

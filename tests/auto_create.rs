@@ -5,7 +5,7 @@ use std::{collections::HashSet, path::PathBuf};
 use fotobuch::{
     kernel::{
         events::{AutoGrouping, AutoOptions, AutoSourcePhoto},
-        model::{CropCenter, Photo, PhotoId, Weight},
+        model::{CropCenter, Photo, PhotoId, PhotoSize},
         state::AppState,
     },
     slices::{auto, layout},
@@ -28,7 +28,7 @@ fn photo(index: usize) -> Photo {
             (3000, 4000)
         },
         exif_rot: 0,
-        weight: Weight::Medium,
+        size: PhotoSize::ThreeQuarter,
         span: false,
         crop_center: CropCenter::default(),
         manual_frame: None,

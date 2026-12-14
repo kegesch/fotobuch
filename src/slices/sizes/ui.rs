@@ -1,4 +1,4 @@
-//! UI des `weights`-Slices: Bildoptionen (Größe/Gewicht + Sortierung), die
+//! UI des `sizes`-Slices: Bildoptionen (relative Größe + Sortierung), die
 //! erscheinen, wenn in der Buchvorschau auf ein Bild geklickt wird.
 
 use std::collections::VecDeque;
@@ -7,7 +7,7 @@ use eframe::egui::{self, Ui};
 
 use crate::kernel::{
     events::Event,
-    model::{PhotoId, SectionId, Weight},
+    model::{PhotoId, PhotoSize, SectionId},
     state::AppState,
 };
 
@@ -44,19 +44,25 @@ pub fn photo_options(
     ui.label(format!("{} x {} px", photo.px.0, photo.px.1));
 
     ui.separator();
-    ui.label("Größe / Gewicht");
+    ui.label("Größe (relativ zur Seite)");
     ui.horizontal_wrapped(|ui| {
-        for weight in Weight::all() {
-            let is_selected = photo.weight == weight;
-            if ui.selectable_label(is_selected, weight.label()).clicked() && !is_selected {
-                events.push_back(Event::WeightSet(
-                    section_id.clone(),
-                    photo_id.clone(),
-                    weight,
-                ));
+        for size in PhotoSize::all() {
+            let is_selected = photo.size == size;
+            let button = ui.selectable_label(is_selected, size.label());
+            if button.clicked() && !is_selected {
+                events.push_back(Event::SizeSet(section_id.clone(), photo_id.clone(), size));
             }
+            button.on_hover_text(size.detail());
         }
     });
+    ui.label(
+        egui::RichText::new(
+            "„Ganz“ füllt die Seitenhöhe (Hochkant) bzw. -breite (Quer). \
+             Der Crop bleibt nicht-destruktiv (max. 1/3) und ist in dm verschiebbar.",
+        )
+        .small()
+        .weak(),
+    );
 
     ui.separator();
     ui.label("Reihenfolge in der Sektion");

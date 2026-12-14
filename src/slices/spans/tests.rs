@@ -5,7 +5,7 @@ use std::collections::VecDeque;
 use crate::{
     kernel::{
         events::Event,
-        model::{CropCenter, Photo, PhotoId, Section, SectionId, Weight},
+        model::{CropCenter, Photo, PhotoId, PhotoSize, Section, SectionId},
         state::AppState,
     },
     slices::spans::use_case,
@@ -22,7 +22,7 @@ fn state() -> AppState {
             path: "a.jpg".into(),
             px: (100, 100),
             exif_rot: 0,
-            weight: Weight::Medium,
+            size: PhotoSize::ThreeQuarter,
             span: false,
             crop_center: CropCenter::default(),
             manual_frame: None,

@@ -11,18 +11,18 @@ use std::{fs, path::Path};
 use fotobuch::{
     kernel::{
         layout::{frame_aspect_bounds, LayoutPlan, FRAME_ASPECT_CAP},
-        model::{Book, CropCenter, Photo, PhotoId, Section, SectionId, Settings, Weight},
+        model::{Book, CropCenter, Photo, PhotoId, PhotoSize, Section, SectionId, Settings},
     },
     slices::layout::{metrics, solver},
 };
 
-fn photo(id: &str, w: u32, h: u32, weight: Weight, rot: u16) -> Photo {
+fn photo(id: &str, w: u32, h: u32, size: PhotoSize, rot: u16) -> Photo {
     Photo {
         id: PhotoId::from_literal(id),
         path: format!("C:/Bilder/{id}.jpg").into(),
         px: (w, h),
         exif_rot: rot,
-        weight,
+        size,
         span: false,
         crop_center: CropCenter::default(),
         manual_frame: None,
@@ -37,12 +37,12 @@ fn fixture() -> Book {
         name: "Golden".to_owned(),
         pages: 3,
         photos: vec![
-            photo("g1", 4000, 3000, Weight::Large, 0),
-            photo("g2", 1000, 2000, Weight::Medium, 90),
-            photo("g3", 2000, 2000, Weight::Small, 0),
-            photo("g4", 3000, 1500, Weight::Tiny, 0),
-            photo("g5", 1200, 800, Weight::Medium, 270),
-            photo("g6", 640, 480, Weight::Large, 0),
+            photo("g1", 4000, 3000, PhotoSize::Full, 0),
+            photo("g2", 1000, 2000, PhotoSize::ThreeQuarter, 90),
+            photo("g3", 2000, 2000, PhotoSize::Half, 0),
+            photo("g4", 3000, 1500, PhotoSize::Quarter, 0),
+            photo("g5", 1200, 800, PhotoSize::ThreeQuarter, 270),
+            photo("g6", 640, 480, PhotoSize::Full, 0),
         ],
     });
     book
@@ -129,7 +129,7 @@ fn layout_plan_is_byte_identical_to_golden() {
 fn no_small_photo_ever_outranks_a_large_one() {
     let book = fixture();
     let plan = solver::solve(&book);
-    let areas: Vec<(&str, Weight, f64)> = plan
+    let areas: Vec<(&str, PhotoSize, f64)> = plan
         .pages
         .iter()
         .flat_map(|page| page.areas.iter())
@@ -139,34 +139,34 @@ fn no_small_photo_ever_outranks_a_large_one() {
                 .iter()
                 .find(|photo| photo.id == area.photo_id)
                 .expect("Foto im Golden-Fixture");
-            (photo.id.as_str(), photo.weight, area.rect_mm.area())
+            (photo.id.as_str(), photo.size, area.rect_mm.area())
         })
         .collect();
-    let largest = |weight: Weight| {
+    let largest = |size: PhotoSize| {
         areas
             .iter()
-            .filter(|(_, w, _)| *w == weight)
+            .filter(|(_, w, _)| *w == size)
             .map(|(_, _, area)| *area)
             .fold(0.0, f64::max)
     };
-    let smallest = |weight: Weight| {
+    let smallest = |size: PhotoSize| {
         areas
             .iter()
-            .filter(|(_, w, _)| *w == weight)
+            .filter(|(_, w, _)| *w == size)
             .map(|(_, _, area)| *area)
             .fold(f64::INFINITY, f64::min)
     };
     eprintln!(
         "Größte Flächen: Groß {:.0}, Mittel {:.0}, Klein {:.0}, Sehr klein {:.0} mm²",
-        largest(Weight::Large),
-        largest(Weight::Medium),
-        largest(Weight::Small),
-        largest(Weight::Tiny)
+        largest(PhotoSize::Full),
+        largest(PhotoSize::ThreeQuarter),
+        largest(PhotoSize::Half),
+        largest(PhotoSize::Quarter)
     );
-    let min_large = smallest(Weight::Large);
-    let max_other = largest(Weight::Medium)
-        .max(largest(Weight::Small))
-        .max(largest(Weight::Tiny));
+    let min_large = smallest(PhotoSize::Full);
+    let max_other = largest(PhotoSize::ThreeQuarter)
+        .max(largest(PhotoSize::Half))
+        .max(largest(PhotoSize::Quarter));
     assert!(
         min_large > max_other,
         "jedes Groß > jedes kleinere Bild: {areas:?}"
@@ -276,26 +276,26 @@ fn golden_metrics_stay_within_explicit_bounds() {
     );
 }
 
-/// Pareto-Sweep über die **vorhandenen** Stellschrauben (`gap_mm`, `ratios`,
-/// Blattbreite, Belegungsdichte), ohne den Solver zu ändern: zeigt die
+/// Pareto-Sweep über die **vorhandenen** Stellschrauben (`gap_mm`, relative
+/// Größe, Blattbreite, Belegungsdichte), ohne den Solver zu ändern: zeigt die
 /// gegenläufige Kurve Weiß ↔ Crop und macht sichtbar, dass es kein gemeinsames
 /// Minimum gibt. Jeder Punkt ist ein anderer `LayoutPlan`; die Front markiert
 /// die nicht-dominierten Lösungen. (`gap_mm` allein verschiebt nur die freie
-/// Fläche, `ratios` allein nur den Crop — erst die Blattgeometrie erzeugt
+/// Fläche, die Größe allein nur den Crop — erst die Blattgeometrie erzeugt
 /// echte Trade-offs.)
 #[test]
 fn pareto_sweep_shows_the_free_area_crop_tradeoff() {
     let mut points = Vec::new();
     for gap in [2.0, 4.0, 8.0, 14.0] {
-        for large_ratio in [5.0, 15.0, 45.0] {
+        for size in [PhotoSize::Full, PhotoSize::ThreeQuarter, PhotoSize::Half] {
             let mut book = fixture();
             book.settings.gap_mm = gap;
-            book.settings.ratios[0] = large_ratio;
+            book.sections[0].photos[0].size = size;
             let plan = solver::solve(&book);
             let m = metrics::measure(&book, &plan);
             points.push((m.free_ratio, m.weighted_crop_loss_ratio));
             eprintln!(
-                "gap={gap:>4.1} groß={large_ratio:>4.1} ⇒ frei={:.4} crop={:.4}",
+                "gap={gap:>4.1} groß={size:?} ⇒ frei={:.4} crop={:.4}",
                 m.free_ratio, m.weighted_crop_loss_ratio
             );
         }
@@ -316,7 +316,7 @@ fn pareto_sweep_shows_the_free_area_crop_tradeoff() {
                         } else {
                             (1000, 1500)
                         };
-                        photo(&format!("w{index}"), px.0, px.1, Weight::Medium, 0)
+                        photo(&format!("w{index}"), px.0, px.1, PhotoSize::ThreeQuarter, 0)
                     })
                     .collect(),
             });

@@ -12,7 +12,7 @@ use std::{
 use fotobuch::{
     kernel::{
         events::Event,
-        model::{Book, CropCenter, Photo, PhotoId, Section, SectionId, Settings, Weight},
+        model::{Book, CropCenter, Photo, PhotoId, PhotoSize, Section, SectionId, Settings},
         state::AppState,
     },
     slices::{
@@ -38,11 +38,11 @@ fn fixture_book(dir: &Path) -> Book {
                 path,
                 px: (320, 240),
                 exif_rot: 0,
-                weight: match number {
-                    1 => Weight::Large,
-                    2 => Weight::Medium,
-                    3 => Weight::Small,
-                    _ => Weight::Tiny,
+                size: match number {
+                    1 => PhotoSize::Full,
+                    2 => PhotoSize::ThreeQuarter,
+                    3 => PhotoSize::Half,
+                    _ => PhotoSize::Quarter,
                 },
                 span: false,
                 crop_center: CropCenter::default(),

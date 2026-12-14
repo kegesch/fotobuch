@@ -25,7 +25,7 @@ use fotobuch::{
     },
     slices::{
         auto, crops, export_cewe, frames, immich, layout, photos, preview, project, sections,
-        settings, spans, weights,
+        settings, sizes, spans,
     },
 };
 
@@ -220,7 +220,7 @@ impl App {
                 &mut self.events,
                 &mut self.photos_ui,
             );
-            weights::use_case::handle(&event, &mut self.state, &mut self.events);
+            sizes::use_case::handle(&event, &mut self.state, &mut self.events);
             frames::use_case::handle(&event, &mut self.state, &mut self.events);
             spans::use_case::handle(&event, &mut self.state, &mut self.events);
             crops::use_case::handle(&event, &mut self.state, &mut self.events);
@@ -473,12 +473,7 @@ impl eframe::App for App {
                 .resizable(false)
                 .open(&mut open)
                 .show(ctx, |ui| {
-                    weights::ui::photo_options(
-                        ui,
-                        &self.state,
-                        &mut self.events,
-                        &mut self.selected,
-                    );
+                    sizes::ui::photo_options(ui, &self.state, &mut self.events, &mut self.selected);
                     ui.separator();
                     spans::ui::span_toggle(ui, &self.state, &mut self.events, &self.selected);
                     if let Some((section_id, photo_id)) = &self.selected {

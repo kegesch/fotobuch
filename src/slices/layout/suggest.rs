@@ -156,15 +156,15 @@ pub fn suggest_swap(book: &Book) -> Option<SwapHint> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::kernel::model::{Book, CropCenter, Photo, Section, Weight};
+    use crate::kernel::model::{Book, CropCenter, Photo, PhotoSize, Section};
 
-    fn photo(id: &str, portrait: bool, weight: Weight) -> Photo {
+    fn photo(id: &str, portrait: bool, size: PhotoSize) -> Photo {
         Photo {
             id: PhotoId::from_literal(id),
             path: format!("{id}.jpg").into(),
             px: if portrait { (600, 900) } else { (900, 600) },
             exif_rot: 0,
-            weight,
+            size,
             span: false,
             crop_center: CropCenter::default(),
             manual_frame: None,
@@ -177,17 +177,19 @@ mod tests {
         let mut book = Book::new();
         let flags = [true, false, true, true, true, false];
         let weights = [
-            Weight::Large,
-            Weight::Large,
-            Weight::Large,
-            Weight::Small,
-            Weight::Small,
-            Weight::Small,
+            PhotoSize::ThreeQuarter,
+            PhotoSize::ThreeQuarter,
+            PhotoSize::ThreeQuarter,
+            PhotoSize::Half,
+            PhotoSize::Half,
+            PhotoSize::Half,
         ];
         book.sections.push(Section {
             id: crate::kernel::model::SectionId::from_literal("a"),
             name: "A".to_owned(),
-            pages: 2,
+            // Drei Seiten mit sechs Bildern lassen eine schlecht gefüllte Seite —
+            // genau dort lohnt ein Tausch (mit zwei Seiten ist das Buch schon dicht).
+            pages: 3,
             photos: flags
                 .iter()
                 .enumerate()
@@ -215,7 +217,7 @@ mod tests {
             id: other.clone(),
             name: "B".to_owned(),
             pages: 1,
-            photos: vec![photo("q0", false, Weight::Medium)],
+            photos: vec![photo("q0", false, PhotoSize::ThreeQuarter)],
         });
         let hint = suggest_swap(&book).expect("Vorschlag in Sektion a");
         assert_ne!(hint.section_id, other);
@@ -235,7 +237,9 @@ mod tests {
             photos: [true, true, true, false, false, false]
                 .iter()
                 .enumerate()
-                .map(|(index, &portrait)| photo(&format!("p{index}"), portrait, Weight::Medium))
+                .map(|(index, &portrait)| {
+                    photo(&format!("p{index}"), portrait, PhotoSize::ThreeQuarter)
+                })
                 .collect(),
         });
         assert!(suggest_swap(&book).is_none());

@@ -17,7 +17,7 @@ use image::{ImageFormat, Rgba, RgbaImage};
 
 use crate::kernel::{
     layout::LayoutPlan,
-    model::{Book, CropCenter, Photo, PhotoId, Section, SectionId, Settings, Weight},
+    model::{Book, CropCenter, Photo, PhotoId, PhotoSize, Section, SectionId, Settings},
 };
 
 use super::{fixture, use_case};
@@ -76,7 +76,7 @@ pub fn run(root: &Path) -> Result<Vec<PathBuf>, String> {
             path,
             px: (256, 256),
             exif_rot: 0,
-            weight: Weight::Medium,
+            size: PhotoSize::ThreeQuarter,
             span: false,
             crop_center: CropCenter::default(),
             manual_frame: None,

@@ -166,7 +166,7 @@ pub fn photo_from_path(path: &Path) -> Result<Photo, String> {
         path: path.to_path_buf(),
         px: (width, height),
         exif_rot,
-        weight: crate::kernel::model::Weight::Medium,
+        size: crate::kernel::model::PhotoSize::ThreeQuarter,
         span: false,
         crop_center: CropCenter::default(),
         manual_frame: None,

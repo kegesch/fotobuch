@@ -42,8 +42,8 @@ pub fn load(path: &Path) -> Result<Book, ProjectError> {
 mod tests {
     use super::*;
     use crate::kernel::model::{
-        CropCenter, EmbeddedTemplate, EmbeddedTemplateFile, Photo, PhotoId, Section, SectionId,
-        Weight,
+        CropCenter, EmbeddedTemplate, EmbeddedTemplateFile, Photo, PhotoId, PhotoSize, Section,
+        SectionId,
     };
 
     fn sample_book() -> Book {
@@ -58,7 +58,7 @@ mod tests {
                 path: Path::new("C:/Bilder/IMG_001.jpg").to_path_buf(),
                 px: (4000, 3000),
                 exif_rot: 0,
-                weight: Weight::Large,
+                size: PhotoSize::Full,
                 span: false,
                 crop_center: CropCenter::default(),
                 manual_frame: None,

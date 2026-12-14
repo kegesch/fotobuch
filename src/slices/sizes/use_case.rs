@@ -1,13 +1,13 @@
-//! Logik des `weights`-Slices.
+//! Logik des `sizes`-Slices.
 
 use std::collections::VecDeque;
 
 use crate::kernel::{events::Event, state::AppState};
 
-/// Verarbeitet alle `weights`-Events.
+/// Verarbeitet alle `sizes`-Events.
 pub fn handle(event: &Event, state: &mut AppState, _events: &mut VecDeque<Event>) -> bool {
     match event {
-        Event::WeightSet(_section_id, photo_id, weight) => {
+        Event::SizeSet(_section_id, photo_id, size) => {
             let mut changed = false;
             for section in &mut state.book.sections {
                 if let Some(photo) = section
@@ -15,8 +15,8 @@ pub fn handle(event: &Event, state: &mut AppState, _events: &mut VecDeque<Event>
                     .iter_mut()
                     .find(|photo| &photo.id == photo_id)
                 {
-                    if photo.weight != *weight {
-                        photo.weight = *weight;
+                    if photo.size != *size {
+                        photo.size = *size;
                         changed = true;
                     }
                 }
@@ -26,10 +26,10 @@ pub fn handle(event: &Event, state: &mut AppState, _events: &mut VecDeque<Event>
             }
             true
         }
-        Event::WeightBulkSet(section_id, weight) => {
+        Event::SizeBulkSet(section_id, size) => {
             if let Some(section) = state.book.section_mut(section_id) {
                 for photo in &mut section.photos {
-                    photo.weight = *weight;
+                    photo.size = *size;
                 }
                 state.touch();
             }

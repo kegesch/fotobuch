@@ -3,7 +3,7 @@ use std::collections::VecDeque;
 use crate::{
     kernel::{
         events::Event,
-        model::{Book, CropCenter, Photo, PhotoId, Section, SectionId, Weight},
+        model::{Book, CropCenter, Photo, PhotoId, PhotoSize, Section, SectionId},
         state::AppState,
     },
     slices::crops::use_case,
@@ -23,7 +23,7 @@ fn state_with_photo() -> AppState {
             path: "bild.jpg".into(),
             px: (1000, 500),
             exif_rot: 0,
-            weight: Weight::Medium,
+            size: PhotoSize::ThreeQuarter,
             span: false,
             crop_center: CropCenter::default(),
             manual_frame: None,

@@ -359,6 +359,35 @@ einem Badge-Klick angewendet. Headless geprüft, das Badge-Aussehen ist L4.
     unbekannte IDs ändern nichts. Der Tausch wird nicht in `*.foto.json`
     gespeichert (er ist einfach eine neue Reihenfolge).
 
+### L1.24 — Relative Größen statt Gewichte (Beschluss 2026-12-14)
+
+`PhotoSize` ersetzt `Weight`: Der Wert ist ein Anteil der **längeren Nutzachse
+des Blatts** — bei einem Hochkantbild die Nutzhöhe, bei einem Querformatbild
+die Nutzbreite. Headless geprüft in `kernel::model`, `slices::sizes` und
+`slices::layout::tests`.
+
+39. **Vier Stufen:** `Full = 1,0`, `ThreeQuarter = 0,75`, `Half = 0,5`,
+    `Quarter = 0,25`. Die drei kleineren sind weiche Flächenschlüssel
+    (`ratio = extent`), gedeckelt durch `frame_aspect_bounds_with_cap`.
+    `Settings.ratios` und der Slice `weights` gibt es nicht mehr.
+40. **`Full` ist hart:** der Rahmen spannt die volle Nutzhöhe (Hochkant)
+    bzw. Nutzbreite (Quer); die andere Achse wird bis zur harten Kappe gefüllt
+    (Cover-Crop). Orientierungsregel und Cap bleiben unverändert, der
+    `<cutout>` bleibt nicht-destruktiv und verschiebbar (SPEC-11/19).
+    Ein `Full`-Foto bekommt in Stufe A eine **Singleton-Seite**; passen nicht
+    alle Constraints auf die vorhandenen Seiten, werden sie deterministisch
+    vom Buchende her zurückgenommen und bekommen normale Rahmen — kein Foto
+    geht verloren und keines wird in einen 3×4-mm-Rest gequetscht.
+41. **Invarianten bleiben:** Für alle Seiten gelten weiterhin L1.1–L1.6
+    (kein Überlappen, Ränder, `gap_mm`, AR-Kappe, Bündigkeit, weiche
+    Reihenfolge). Die Golden-Fixtures `layout_golden.json` und
+    `minimal.data.mcf.xml` wurden bewusst neu erzeugt; die expliziten
+    Fitness-Schranken aus L1.17 bleiben eingehalten.
+42. **Rückwärtslesbarkeit:** Alte `*.foto.json` mit `"weight": "Large" |
+    "Medium" | "Small" | "Tiny"` laden über Serde-Aliase als `Full |
+    ThreeQuarter | Half | Quarter`; neue Projekte schreiben `size` und
+    bleiben ohne das Feld kompakt lesbar.
+
 ## L2 — `.mcfx`-Export
 
 ### `cargo test --test export_roundtrip`

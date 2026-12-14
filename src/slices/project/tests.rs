@@ -5,7 +5,7 @@ use std::collections::VecDeque;
 use crate::{
     kernel::{
         events::Event,
-        model::{Book, CropCenter, Photo, PhotoId, Section, SectionId, Weight},
+        model::{Book, CropCenter, Photo, PhotoId, PhotoSize, Section, SectionId},
         state::AppState,
     },
     slices::project::{store, use_case},
@@ -27,7 +27,7 @@ fn save_event_marks_project_clean_and_emits_feedback() {
             path: dir.join("bild.jpg"),
             px: (1000, 500),
             exif_rot: 0,
-            weight: Weight::Medium,
+            size: PhotoSize::ThreeQuarter,
             span: false,
             crop_center: CropCenter::default(),
             manual_frame: None,

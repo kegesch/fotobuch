@@ -76,53 +76,93 @@ impl Display for PhotoId {
     }
 }
 
-/// Gewicht eines Fotos. Ratio ist in `Settings.ratios` konfigurierbar.
+/// Relative Größe eines Fotos, gemessen an den **Seitenmaßen des Fotobuchs**
+/// (Beschluss 2026-12-14, ausdrückliche Nutzer-Freigabe).
+///
+/// Die Größe ersetzt das frühere `PhotoSize`: Sie ist ein Anteil der längeren
+/// Nutzachse des Blatts — bei einem Hochkantbild die Nutzhöhe, bei einem
+/// Querformatbild die Nutzbreite. `Full` ist damit eine **fixe Constraint**:
+/// das Bild geht über die gesamte Höhe (portrait) bzw. Breite (landscape).
+/// Die jeweils andere Achse wird innerhalb der harten AR-Grenzen gefüllt
+/// (Cover-Crop, Cap `Settings.max_aspect_factor`) — nicht-destruktiv, der
+/// `<cutout>`-Viewport bleibt im Export verschiebbar (SPEC-11/19).
+///
+/// Die drei kleineren Stufen bleiben weiche Flächenschlüssel; ihr Anteil
+/// bestimmt die Größenverteilung im Auto-Layout. Alte `*.foto.json` werden
+/// über die Serde-Aliase gelesen (`Large` → `Full`, `Medium` →
+/// `ThreeQuarter`, `Small` → `Half`, `Tiny` → `Quarter`).
 #[derive(Clone, Copy, Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
-pub enum Weight {
-    Large,
+pub enum PhotoSize {
+    /// Ganzer Anteil (1,0): volle Nutzhöhe bzw. Nutzbreite.
+    #[serde(alias = "Large")]
+    Full,
+    /// Drei Viertel der Nutzachse (altes „Medium").
+    #[serde(alias = "Medium")]
     #[default]
-    Medium,
-    Small,
-    Tiny,
+    ThreeQuarter,
+    /// Hälfte der Nutzachse (altes „Small").
+    #[serde(alias = "Small")]
+    Half,
+    /// Viertel der Nutzachse (altes „Tiny").
+    #[serde(alias = "Tiny")]
+    Quarter,
 }
 
-impl Weight {
-    /// Vier Gewichte in der Reihenfolge ihrer Ratio-Werte.
+impl PhotoSize {
+    /// Alle Stufen in der Reihenfolge ihrer Größe.
     #[must_use]
     pub const fn all() -> [Self; 4] {
-        [Self::Large, Self::Medium, Self::Small, Self::Tiny]
+        [Self::Full, Self::ThreeQuarter, Self::Half, Self::Quarter]
     }
 
-    /// Index in `Settings.ratios`.
+    /// Anteil der Nutzachse (0 < e ≤ 1). Bei `Full` hart, sonst weich.
     #[must_use]
-    pub const fn index(self) -> usize {
+    pub const fn extent(self) -> f64 {
         match self {
-            Self::Large => 0,
-            Self::Medium => 1,
-            Self::Small => 2,
-            Self::Tiny => 3,
+            Self::Full => 1.0,
+            Self::ThreeQuarter => 0.75,
+            Self::Half => 0.5,
+            Self::Quarter => 0.25,
         }
     }
 
-    /// Konfigurierte Flächen-Ratio (Default 5.0 / 3.0 / 1.0 / 0.5).
+    /// Weicher Flächenschlüssel für das Auto-Layout. Bewusst **linear** zum
+    /// Anteil (nicht quadratisch), damit kleine Bilder nicht ganz verschwinden.
     #[must_use]
-    pub const fn ratio(self, settings: &Settings) -> f64 {
-        settings.ratios[self.index()]
+    pub const fn ratio(self) -> f64 {
+        self.extent()
+    }
+
+    /// Ist diese Stufe eine fixe Constraint über die volle Nutzachse?
+    #[must_use]
+    pub const fn is_full(self) -> bool {
+        matches!(self, Self::Full)
     }
 
     /// Deutsche Anzeigebezeichnung.
     #[must_use]
     pub const fn label(self) -> &'static str {
         match self {
-            Self::Large => "Groß",
-            Self::Medium => "Mittel",
-            Self::Small => "Klein",
-            Self::Tiny => "Sehr klein",
+            Self::Full => "Ganz",
+            Self::ThreeQuarter => "Dreiviertel",
+            Self::Half => "Halb",
+            Self::Quarter => "Viertel",
+        }
+    }
+
+    /// Erläuterung der relativen Maße in der Bildoption.
+    #[must_use]
+    pub const fn detail(self) -> &'static str {
+        match self {
+            Self::Full => "ganze Höhe (Hochkant) / Breite (Quer)",
+            Self::ThreeQuarter => "3/4 der Seite",
+            Self::Half => "1/2 der Seite",
+            Self::Quarter => "1/4 der Seite",
         }
     }
 }
 
-impl Display for Weight {
+impl Display for PhotoSize {
     fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
         f.write_str(self.label())
     }
@@ -226,7 +266,10 @@ pub struct Photo {
     pub path: PathBuf,
     pub px: (u32, u32),
     pub exif_rot: u16,
-    pub weight: Weight,
+    /// Relative Größe statt Gewicht (Beschluss 2026-12-14). Alte Projekte mit
+    /// `"PhotoSize": "…"` laden über den Serde-Alias `PhotoSize`.
+    #[serde(alias = "PhotoSize", default = "default_photo_size")]
+    pub size: PhotoSize,
     /// Optional: das Bild als **Streifen über die Falz** einer Doppelseite
     /// platzieren (M4). Das Frame geht über die Seitenmitte, die BLOB-Zeile
     /// behält aber weiterhin das vollständige Bild (kein destruktives
@@ -293,6 +336,11 @@ const fn default_max_aspect_factor() -> f64 {
     FRAME_ASPECT_CAP
 }
 
+/// Serde-Default für Fotos ohne Größenfeld (alte Projekte: „Mittel").
+const fn default_photo_size() -> PhotoSize {
+    PhotoSize::ThreeQuarter
+}
+
 /// Ist das Crop-Limit der Standard? Dann wird es nicht serialisiert, damit
 /// neue Projekte genauso kompakt bleiben wie bisherige. Serde verlangt für
 /// `skip_serializing_if` zwingend die Signatur `fn(&f64) -> bool`.
@@ -310,7 +358,6 @@ pub struct Settings {
     pub min_slot_mm: f64,
     pub page_width_mm: f64,
     pub page_height_mm: f64,
-    pub ratios: [f64; 4],
     /// Crop-Limit: maximal erlaubte Abweichung des Rahmen-Seitenverhältnisses
     /// vom nativen Bild (`a/cap ≤ f ≤ a·cap`, Orientierungsregel bleibt hart).
     /// `1,0` = kein Crop, Standard `1,5` ≈ max. 1/3 Crop. Das Feld ist
@@ -334,7 +381,6 @@ impl Default for Settings {
             // bundlesize überschrieben (M3b).
             page_width_mm: 210.0,
             page_height_mm: 210.0,
-            ratios: [5.0, 3.0, 1.0, 0.5],
             max_aspect_factor: FRAME_ASPECT_CAP,
         }
     }
@@ -442,11 +488,26 @@ mod tests {
     }
 
     #[test]
-    fn weight_ratios_use_settings() {
-        let mut settings = Settings::default();
-        settings.ratios[0] = 7.0;
-        assert!((Weight::Large.ratio(&settings) - 7.0).abs() < f64::EPSILON);
-        assert!((Weight::Tiny.ratio(&settings) - 0.5).abs() < f64::EPSILON);
+    fn photo_sizes_are_relative_to_the_page_axis() {
+        assert!((PhotoSize::Full.extent() - 1.0).abs() < f64::EPSILON);
+        assert!((PhotoSize::Half.extent() - 0.5).abs() < f64::EPSILON);
+        assert!(PhotoSize::Full.is_full());
+        assert!(!PhotoSize::ThreeQuarter.is_full());
+        assert_eq!(PhotoSize::all().len(), 4);
+    }
+
+    #[test]
+    fn legacy_weight_names_load_as_photo_sizes() {
+        for (old, new) in [
+            ("Large", PhotoSize::Full),
+            ("Medium", PhotoSize::ThreeQuarter),
+            ("Small", PhotoSize::Half),
+            ("Tiny", PhotoSize::Quarter),
+        ] {
+            let json = format!("\"{old}\"");
+            let size: PhotoSize = serde_json::from_str(&json).expect("Alias lesbar");
+            assert_eq!(size, new);
+        }
     }
 
     #[test]
@@ -456,7 +517,7 @@ mod tests {
             path: PathBuf::from("a.jpg"),
             px: (400, 200),
             exif_rot: 90,
-            weight: Weight::Medium,
+            size: PhotoSize::ThreeQuarter,
             span: false,
             crop_center: CropCenter::default(),
             manual_frame: None,

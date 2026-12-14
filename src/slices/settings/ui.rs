@@ -7,7 +7,6 @@ use eframe::egui::{self, Ui};
 use crate::kernel::{
     events::Event,
     layout::{sanitize_aspect_cap, FRAME_ASPECT_CAP},
-    model::Weight,
     state::AppState,
 };
 
@@ -92,18 +91,6 @@ pub fn ui(ui: &mut Ui, state: &mut AppState, events: &mut VecDeque<Event>) {
             settings.max_aspect_factor = FRAME_ASPECT_CAP;
         }
     });
-
-    ui.separator();
-    ui.label("Gewichts-Ratios");
-    for weight in Weight::all() {
-        ui.horizontal(|ui| {
-            ui.label(weight.label());
-            ui.add(egui::DragValue::new(&mut settings.ratios[weight.index()]).range(0.0..=20.0));
-        });
-    }
-    if ui.button("Ratios zurücksetzen").clicked() {
-        settings.ratios = [5.0, 3.0, 1.0, 0.5];
-    }
 
     if settings != state.book.settings {
         events.push_back(Event::SettingsChanged(settings));

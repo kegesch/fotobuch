@@ -361,7 +361,7 @@ fn next_section_id(state: &AppState) -> SectionId {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::kernel::model::{CropCenter, PhotoId, Weight};
+    use crate::kernel::model::{CropCenter, PhotoId, PhotoSize};
 
     fn source(index: usize, date: Option<&str>) -> AutoSourcePhoto {
         AutoSourcePhoto {
@@ -376,7 +376,7 @@ mod tests {
             path: PathBuf::from(format!("img-{index:03}.jpg")),
             px: (4000, 3000),
             exif_rot: 0,
-            weight: Weight::Medium,
+            size: PhotoSize::ThreeQuarter,
             span: false,
             crop_center: CropCenter::default(),
             manual_frame: None,

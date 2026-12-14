@@ -15,12 +15,12 @@
 //! bleibt bestehen; „kein Strecken" und „vollständige BLOB-Zeile" (AGENTS.md
 //! §2) sind unverändert gültig.
 //!
-//! **Gewicht bleibt sichtbar (Beschluss 2026-12-06):** `Weight` ist der primäre
-//! Flächenschlüssel — Zeilenhöhen und Rahmenbreiten folgen den Gewichten — und
-//! wird von den AR-Grenzen nur **gedeckelt**, nicht lahmgelegt. Die frühere
-//! strikte Proportionalität „Fläche ∝ Gewicht, unabhängig vom nativen
-//! Seitenverhältnis" (2026-12-03) ist damit abgelöst: sie erzwang genau die
-//! flachen, invertierten Rahmen aus dem Nutzerbefund vom 2026-12-06.
+//! **Relative Größe statt Gewicht (Beschluss 2026-12-14):** `PhotoSize` ist der
+//! Flächenschlüssel — Zeilenhöhen und Rahmenbreiten folgen dem Seitenanteil —
+//! und wird von den AR-Grenzen nur **gedeckelt**. `PhotoSize::Full` ist zusätzlich
+//! eine **fixe Constraint**: das Bild nimmt die volle Nutzhöhe (Hochkant) bzw.
+//! Nutzbreite (Quer) ein; die andere Achse wird innerhalb der harten Kappe
+//! gefüllt (Cover-Crop). Die kleineren Stufen bleiben weich.
 //!
 //! Stufe B zerlegt die Nutzfläche in **Zeilen**. Jede Zeile hat eine gemeinsame
 //! Höhe `h`; die Breiten `w_i` füllen die nutzbare Breite exakt und sind
@@ -57,8 +57,8 @@ const EMPTY_PENALTY: f64 = 0.5;
 /// Gewicht der Gewichtssummen-Balance in der Seiten-DP (Hauptterm Stufe A).
 const BALANCE_WEIGHT: f64 = 1.0;
 /// Gewicht der Abweichung der Rahmenbreite von der gewichtsproportionalen
-/// Breite. Hält das `Weight` innerhalb der harten AR-Grenzen sichtbar.
-const WEIGHT_LOSS_WEIGHT: f64 = 1.0;
+/// Breite. Hält die relative Größe innerhalb der harten AR-Grenzen sichtbar.
+const SIZE_LOSS_WEIGHT: f64 = 1.0;
 /// Gewicht der Abweichung der **Zeilenhöhen** von ihrer gewichts-
 /// proportionalen Zielhöhe. Ohne diesen Term kann eine AR-geklemmte Zeile
 /// den gesamten Rest der Nutzhöhe in eine Zeile mit nur einem „Sehr klein"-
@@ -76,11 +76,11 @@ struct Geometry {
     /// Orientierungswechsel, Crop höchstens `cap`× über das native Maß.
     lo: Vec<f64>,
     hi: Vec<f64>,
-    /// `weights[i]` = konfigurierte Flächen-Ratio des i-ten Fotos.
-    weights: Vec<f64>,
-    /// `prefix_weight[i]` = Summe der Gewichte von `0..i`.
-    prefix_weight: Vec<f64>,
-    total_weight: f64,
+    /// `ratios[i]` = Flächenschlüssel aus der relativen Größe des i-ten Fotos.
+    ratios: Vec<f64>,
+    /// `prefix_ratio[i]` = Summe der Ratios von `0..i`.
+    prefix_ratio: Vec<f64>,
+    total_ratio: f64,
     gap: f64,
     min_slot: f64,
 }
@@ -90,9 +90,9 @@ impl Geometry {
         let mut aspects = Vec::with_capacity(photos.len());
         let mut lo = Vec::with_capacity(photos.len());
         let mut hi = Vec::with_capacity(photos.len());
-        let mut weights = Vec::with_capacity(photos.len());
-        let mut prefix_weight = Vec::with_capacity(photos.len() + 1);
-        prefix_weight.push(0.0);
+        let mut ratios = Vec::with_capacity(photos.len());
+        let mut prefix_ratio = Vec::with_capacity(photos.len() + 1);
+        prefix_ratio.push(0.0);
         let mut sum = 0.0;
         for photo in photos {
             let aspect = photo.aspect_ratio();
@@ -107,18 +107,18 @@ impl Geometry {
             let (lower, upper) = frame_aspect_bounds_with_cap(aspect, settings.max_aspect_factor);
             lo.push(lower);
             hi.push(upper);
-            let weight = photo.weight.ratio(settings).max(0.01);
-            weights.push(weight);
-            sum += weight;
-            prefix_weight.push(sum);
+            let ratio = photo.size.ratio().max(0.01);
+            ratios.push(ratio);
+            sum += ratio;
+            prefix_ratio.push(sum);
         }
         Self {
             aspects,
             lo,
             hi,
-            weights,
-            prefix_weight,
-            total_weight: sum,
+            ratios,
+            prefix_ratio,
+            total_ratio: sum,
             gap: settings.gap_mm.max(0.0),
             min_slot: settings.min_slot_mm.max(0.0),
         }
@@ -140,16 +140,16 @@ impl Geometry {
             aspects: self.aspects.iter().map(|&a| 1.0 / a.max(EPS)).collect(),
             lo,
             hi,
-            weights: self.weights.clone(),
-            prefix_weight: self.prefix_weight.clone(),
-            total_weight: self.total_weight,
+            ratios: self.ratios.clone(),
+            prefix_ratio: self.prefix_ratio.clone(),
+            total_ratio: self.total_ratio,
             gap: self.gap,
             min_slot: self.min_slot,
         }
     }
 
-    fn sum_weight(&self, start: usize, end: usize) -> f64 {
-        self.prefix_weight[end] - self.prefix_weight[start]
+    fn sum_ratio(&self, start: usize, end: usize) -> f64 {
+        self.prefix_ratio[end] - self.prefix_ratio[start]
     }
 
     /// Summe der unteren / oberen Breiten-Grenzen einer Zeile (pro mm Höhe).
@@ -190,7 +190,7 @@ fn available_height(geo: &Geometry, usable: Rect, rows: usize) -> f64 {
 /// Zielhöhe einer Zeile: proportional zur **Gewichtssumme** der Zeile
 /// (weicher Flächenschlüssel, Beschluss 2026-12-06).
 fn target_height(geo: &Geometry, height: f64, row: Row) -> f64 {
-    height * geo.sum_weight(row.start, row.end) / geo.total_weight.max(EPS)
+    height * geo.sum_ratio(row.start, row.end) / geo.total_ratio.max(EPS)
 }
 
 /// Zulässiger Höhenbereich einer Zeile: aus `Σ(h·lo_i) ≤ W ≤ Σ(h·hi_i)` folgt
@@ -232,9 +232,9 @@ fn allocate_widths(
     // `evaluate_partition` liegt `width` durch `h ∈ [L, U]` immer in der
     // Spanne — die Klemme ist dort wirkungslos.
     let width = width.clamp(sum_low, sum_high);
-    let sum_weight = geo.sum_weight(row.start, row.end).max(EPS);
+    let sum_ratio = geo.sum_ratio(row.start, row.end).max(EPS);
     let targets: Vec<f64> = (row.start..row.end)
-        .map(|index| width * geo.weights[index] / sum_weight)
+        .map(|index| width * geo.ratios[index] / sum_ratio)
         .collect();
 
     let total_at = |lambda: f64| -> f64 {
@@ -282,15 +282,15 @@ fn allocate_widths(
 /// (`t_i`). Die AR-Grenzen selbst sind hart und werden von
 /// `allocate_widths` durchgesetzt.
 fn row_cost(geo: &Geometry, row: Row, width: f64, height: f64, widths: &[f64]) -> f64 {
-    let sum_weight = geo.sum_weight(row.start, row.end).max(EPS);
+    let sum_ratio = geo.sum_ratio(row.start, row.end).max(EPS);
     let mut cost = 0.0;
     for (k, index) in (row.start..row.end).enumerate() {
         let frame_aspect = widths[k] / height;
         let crop_deviation = (frame_aspect / geo.aspects[index]).ln();
         cost += crop_deviation * crop_deviation;
-        let ideal = width * geo.weights[index] / sum_weight;
-        let weight_deviation = (widths[k] / ideal.max(EPS)).ln();
-        cost += WEIGHT_LOSS_WEIGHT * weight_deviation * weight_deviation;
+        let ideal = width * geo.ratios[index] / sum_ratio;
+        let size_deviation = (widths[k] / ideal.max(EPS)).ln();
+        cost += SIZE_LOSS_WEIGHT * size_deviation * size_deviation;
     }
     cost
 }
@@ -348,7 +348,7 @@ fn evaluate_partition(
     partition: &[Row],
     min_slot: f64,
 ) -> Option<RowSolution> {
-    let count = geo.weights.len();
+    let count = geo.ratios.len();
     let rows = partition.len();
     let height = available_height(geo, usable, rows);
     if height <= EPS
@@ -438,7 +438,7 @@ fn evaluate_partition(
 /// Gesamtkosten. Bei Gleichstand gewinnt die erste (kleinere Zeilenanzahl,
 /// früheste Schnitte) — deterministisch, kein RNG.
 fn best_over_row_counts(geo: &Geometry, usable: Rect, min_slot: f64) -> Option<RowSolution> {
-    let count = geo.weights.len();
+    let count = geo.ratios.len();
     let mut best: Option<RowSolution> = None;
     for rows in 1..=count {
         for partition in partitions(count, rows) {
@@ -461,7 +461,7 @@ fn best_over_row_counts(geo: &Geometry, usable: Rect, min_slot: f64) -> Option<R
 fn fallback_solution(geo: &Geometry, usable: Rect) -> RowSolution {
     let row = Row {
         start: 0,
-        end: geo.weights.len(),
+        end: geo.ratios.len(),
     };
     let height = available_height(geo, usable, 1).max(EPS);
     let (_, upper) = height_bounds(geo, usable, row);
@@ -574,14 +574,10 @@ fn place_solution(
 /// ist. `usable` ist ein explizites mm-Rechteck — so belegt ein Spread-Blatt
 /// auch nur die Regionen rund um das mittige Bild (M4).
 /// Weiche Reihenfolge: `sort_by` ist stabil ⇒ die Ursprungsreihenfolge bleibt
-/// als Tie-Break innerhalb gleicher Gewichte erhalten (L1.5).
-fn order_by_weight(photos: &[Photo], settings: &Settings) -> Vec<Photo> {
+/// als Tie-Break innerhalb gleicher Größen erhalten (L1.5).
+fn order_by_size(photos: &[Photo]) -> Vec<Photo> {
     let mut ordered = photos.to_vec();
-    ordered.sort_by(|a, b| {
-        b.weight
-            .ratio(settings)
-            .total_cmp(&a.weight.ratio(settings))
-    });
+    ordered.sort_by(|a, b| b.size.ratio().total_cmp(&a.size.ratio()));
     ordered
 }
 
@@ -589,7 +585,7 @@ fn layout_in_rect(photos: &[Photo], settings: &Settings, usable: Rect) -> Vec<Pl
     if photos.is_empty() || usable.w <= 0.0 || usable.h <= 0.0 {
         return Vec::new();
     }
-    let ordered = order_by_weight(photos, settings);
+    let ordered = order_by_size(photos);
     let geo = Geometry::new(&ordered, settings);
     let solution = solve_rect(&geo, usable);
     place_solution(&geo, usable, &ordered, &solution)
@@ -696,14 +692,9 @@ fn layout_around_frames(
         return None;
     }
 
-    // Dieselbe gewichtsdichte Verteilung wie beim Falzbild: zuerst jede Region
+    // Dieselbe größenbasierte Verteilung wie beim Falzbild: zuerst jede Region
     // belegen, dann das restliche Foto an die kleinste resultierende Dichte.
-    let mut ordered = photos.to_vec();
-    ordered.sort_by(|a, b| {
-        b.weight
-            .ratio(settings)
-            .total_cmp(&a.weight.ratio(settings))
-    });
+    let ordered = order_by_size(photos);
     let mut order: Vec<usize> = (0..usable_regions.len()).collect();
     order.sort_by(|&a, &b| {
         usable_regions[b]
@@ -714,21 +705,21 @@ fn layout_around_frames(
     let mut loads = vec![0.0_f64; usable_regions.len()];
     for (slot, photo) in ordered.iter().take(usable_regions.len()).enumerate() {
         let index = order[slot];
-        loads[index] += photo.weight.ratio(settings).max(0.01);
+        loads[index] += photo.size.ratio().max(0.01);
         buckets[index].push(photo.clone());
     }
     for photo in ordered.iter().skip(usable_regions.len()) {
-        let weight = photo.weight.ratio(settings).max(0.01);
+        let ratio = photo.size.ratio().max(0.01);
         let mut best = 0_usize;
         let mut best_density = f64::INFINITY;
         for (index, region) in usable_regions.iter().enumerate() {
-            let density = (loads[index] + weight) / region.area().max(EPS);
+            let density = (loads[index] + ratio) / region.area().max(EPS);
             if density < best_density - EPS {
                 best_density = density;
                 best = index;
             }
         }
-        loads[best] += weight;
+        loads[best] += ratio;
         buckets[best].push(photo.clone());
     }
 
@@ -752,45 +743,124 @@ fn layout_around_frames(
     {
         return None;
     }
-    sort_placed_by_weight(photos, settings, &mut placed);
+    sort_placed_by_size(photos, &mut placed);
     Some(placed)
 }
 
-/// Sortiert eine Seite nach Gewicht (weich) und innerhalb gleicher Gewichte
-/// nach der ursprünglichen Foto-Reihenfolge.
-fn sort_placed_by_weight(photos: &[Photo], settings: &Settings, placed: &mut [PlacedPhoto]) {
+/// Sortiert eine Seite nach relativer Größe (weich) und innerhalb gleicher
+/// Größen nach der ursprünglichen Foto-Reihenfolge.
+fn sort_placed_by_size(photos: &[Photo], placed: &mut [PlacedPhoto]) {
     let rank = |id: &PhotoId| {
         photos
             .iter()
             .position(|photo| &photo.id == id)
             .unwrap_or(usize::MAX)
     };
-    let weight = |id: &PhotoId| {
+    let ratio = |id: &PhotoId| {
         photos
             .iter()
             .find(|photo| &photo.id == id)
-            .map_or(0.0, |photo| photo.weight.ratio(settings))
+            .map_or(0.0, |photo| photo.size.ratio())
     };
     placed.sort_by(|a, b| {
-        weight(&b.photo_id)
-            .total_cmp(&weight(&a.photo_id))
+        ratio(&b.photo_id)
+            .total_cmp(&ratio(&a.photo_id))
             .then_with(|| rank(&a.photo_id).cmp(&rank(&b.photo_id)))
     });
 }
 
-/// Ordnet Fotos um beliebige feste Hindernisse (z. B. einen Falz-Streifen und
-/// manuelle Rahmen). `None` heißt: Mindestens ein manueller Rahmen passt nicht
-/// gleichzeitig mit allen anderen Fotos auf die Seite.
+/// Geometrie einer `Full`-Constraint in mm (Beschluss 2026-12-14).
+///
+/// Hochkant: Höhe = Nutzhöhe, Breite wird bis zur harten AR-Kappe gefüllt.
+/// Quer: Breite = Nutzbreite, Höhe wird bis zur harten AR-Kappe gefüllt.
+/// `cover_crop_uv` (SPEC-11/19) zeigt den nicht-destruktiven Ausschnitt; die
+/// Crop-Kappe `Settings.max_aspect_factor` bleibt in jedem Fall hart.
+fn full_size_rect(photo: &Photo, settings: &Settings, usable: Rect) -> Option<Rect> {
+    let aspect = photo.aspect_ratio();
+    let aspect = if aspect.is_finite() && aspect > EPS {
+        aspect
+    } else {
+        1.0
+    };
+    let (lower, upper) = frame_aspect_bounds_with_cap(aspect, settings.max_aspect_factor);
+    if lower <= EPS || !upper.is_finite() || upper <= EPS {
+        return None;
+    }
+    let min_slot = settings.min_slot_mm.max(0.0);
+    let rect = if aspect > 1.0 {
+        // Querformat: volle Nutzbreite, Höhe cover-bis-zur-Kappe.
+        let w = usable.w;
+        let h = (w / lower).min(usable.h);
+        let frame_aspect = w / h.max(EPS);
+        if !(frame_aspect >= lower - EPS && frame_aspect <= upper + EPS) {
+            return None;
+        }
+        Rect::new(0.0, 0.0, w, h)
+    } else {
+        // Hochkant (oder quadratisch): volle Nutzhöhe, Breite cover-bis-Kappe.
+        let h = usable.h;
+        let w = (h * upper).min(usable.w);
+        let frame_aspect = w.max(EPS) / h;
+        if !(frame_aspect >= lower - EPS && frame_aspect <= upper + EPS) {
+            return None;
+        }
+        Rect::new(0.0, 0.0, w, h)
+    };
+    (rect.w >= min_slot && rect.h >= min_slot).then_some(rect)
+}
+
+/// Feste Rahmen aller `Full`-Fotos ohne manuellen Rahmen. Deterministische
+/// Shelf-Packung in Buchreihenfolge: passt ein Rahmen nicht mehr, bleibt das
+/// Foto im weichen Auto-Layout (kein Verlust, keine Überlappung).
+fn fixed_size_rects(
+    photos: &[Photo],
+    settings: &Settings,
+    usable: Rect,
+    suppressed: &[PhotoId],
+) -> Vec<(PhotoId, Rect)> {
+    let gap = settings.gap_mm.max(0.0);
+    let mut placed = Vec::new();
+    let mut x = usable.x;
+    let mut y = usable.y;
+    let mut row_h = 0.0_f64;
+    for photo in photos {
+        if !photo.size.is_full() || photo.manual_frame.is_some() || suppressed.contains(&photo.id) {
+            continue;
+        }
+        let Some(size) = full_size_rect(photo, settings, usable) else {
+            continue;
+        };
+        if x > usable.x + EPS && x + size.w > usable.right() + EPS {
+            x = usable.x;
+            y += row_h + gap;
+            row_h = 0.0;
+        }
+        if y + size.h > usable.bottom() + EPS {
+            continue;
+        }
+        placed.push((photo.id.clone(), Rect::new(x, y, size.w, size.h)));
+        x += size.w + gap;
+        row_h = row_h.max(size.h);
+    }
+    placed
+}
+
+/// Ordnet Fotos um beliebige feste Hindernisse (z. B. einen Falz-Streifen,
+/// manuell gezogene Rahmen und `Full`-Constraints). `None` heißt: mindestens
+/// ein fester Rahmen passt nicht gleichzeitig mit allen anderen Fotos.
 fn layout_with_fixed_frames(
     photos: &[Photo],
     settings: &Settings,
     usable: Rect,
-    extra_fixed: &[Rect],
+    size_fixed: &[(PhotoId, Rect)],
+    extra_obstacles: &[Rect],
 ) -> Option<Vec<PlacedPhoto>> {
-    let mut obstacles = extra_fixed.to_vec();
+    let gap = settings.gap_mm.max(0.0);
+    let mut obstacles = extra_obstacles.to_vec();
     let mut fixed = Vec::new();
     let mut automatic = Vec::new();
     for photo in photos {
+        let mut chosen = None;
         if let Some(frame) = photo
             .manual_frame
             .filter(|frame| frame.space == FrameSpace::Page)
@@ -804,48 +874,74 @@ fn layout_with_fixed_frames(
             ) {
                 if obstacles
                     .iter()
-                    .all(|&other| !frames_conflict(rect, other, settings.gap_mm.max(0.0)))
+                    .all(|&other| !frames_conflict(rect, other, gap))
                 {
-                    obstacles.push(rect);
-                    fixed.push(PlacedPhoto {
-                        photo_id: photo.id.clone(),
-                        rect_mm: rect,
-                    });
-                    continue;
+                    chosen = Some(rect);
                 }
             }
         }
-        automatic.push(photo.clone());
+        if chosen.is_none() {
+            if let Some((_, rect)) = size_fixed.iter().find(|(id, _)| id == &photo.id) {
+                if obstacles
+                    .iter()
+                    .all(|&other| !frames_conflict(*rect, other, gap))
+                {
+                    chosen = Some(*rect);
+                }
+            }
+        }
+        if let Some(rect) = chosen {
+            obstacles.push(rect);
+            fixed.push(PlacedPhoto {
+                photo_id: photo.id.clone(),
+                rect_mm: rect,
+            });
+        } else {
+            automatic.push(photo.clone());
+        }
     }
     let mut placed = layout_around_frames(&automatic, settings, usable, &obstacles)?;
     placed.extend(fixed);
-    sort_placed_by_weight(photos, settings, &mut placed);
+    sort_placed_by_size(photos, &mut placed);
     Some(placed)
 }
 
-/// Ordnet ein Blatt unter Beachtung gültiger manueller Rahmen an. Die übrigen
-/// Fotos fließen um die festen Rahmen; bei nicht mehr ausreichendem Platz fällt
-/// die Seite als Ganzes auf das unveränderte Auto-Layout zurück (kein Foto-
-/// Verlust und keine Überlappung).
+/// Ordnet ein Blatt unter Beachtung gültiger manueller Rahmen und `Full`-
+/// Constraints an. Die übrigen Fotos fließen um die festen Rahmen; bei nicht
+/// mehr ausreichendem Platz fällt die Seite als Ganzes auf das Auto-Layout
+/// zurück (kein Foto-Verlust und keine Überlappung).
 fn layout_page_respecting_frames(
     photos: &[Photo],
     settings: &Settings,
     usable: Rect,
+    suppressed: &[PhotoId],
 ) -> Vec<PlacedPhoto> {
-    if !photos.iter().any(|photo| {
+    let size_fixed = fixed_size_rects(photos, settings, usable, suppressed);
+    let has_manual = photos.iter().any(|photo| {
         photo
             .manual_frame
             .is_some_and(|frame| frame.space == FrameSpace::Page)
-    }) {
+    });
+    if size_fixed.is_empty() && !has_manual {
         return layout_in_rect(photos, settings, usable);
     }
-    layout_with_fixed_frames(photos, settings, usable, &[])
+    layout_with_fixed_frames(photos, settings, usable, &size_fixed, &[])
         .unwrap_or_else(|| layout_in_rect(photos, settings, usable))
 }
 
 /// Ein vollständig angeordnetes Einzelblatt (Nutzfläche aus `page_index`).
-fn layout_page(photos: &[Photo], settings: &Settings, page_index: u16) -> Vec<PlacedPhoto> {
-    layout_page_respecting_frames(photos, settings, usable_rect(settings, page_index))
+fn layout_page(
+    photos: &[Photo],
+    settings: &Settings,
+    page_index: u16,
+    suppressed: &[PhotoId],
+) -> Vec<PlacedPhoto> {
+    layout_page_respecting_frames(
+        photos,
+        settings,
+        usable_rect(settings, page_index),
+        suppressed,
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -1015,13 +1111,8 @@ fn layout_around_band(
         return Vec::new();
     }
 
-    // Gewichtsabsteigend (stabil) ⇒ L1.5 bleibt nach dem Sortieren erfüllt.
-    let mut ordered = photos.to_vec();
-    ordered.sort_by(|a, b| {
-        b.weight
-            .ratio(settings)
-            .total_cmp(&a.weight.ratio(settings))
-    });
+    // Größenabsteigend (stabil) ⇒ L1.5 bleibt nach dem Sortieren erfüllt.
+    let ordered = order_by_size(photos);
 
     // Pass 1: jede Region bekommt ein Foto — das schwerste in die größte
     // Region. Sonst konzentriert die Dichte-Verteilung alles in den großen
@@ -1032,22 +1123,22 @@ fn layout_around_band(
     let mut loads = vec![0.0_f64; regions.len()];
     for (slot, photo) in ordered.iter().take(regions.len()).enumerate() {
         let index = order[slot];
-        loads[index] += photo.weight.ratio(settings).max(0.01);
+        loads[index] += photo.size.ratio().max(0.01);
         buckets[index].push(photo.clone());
     }
     // Pass 2: Rest in die Region mit der kleinsten resultierenden Dichte.
     for photo in ordered.iter().skip(regions.len()) {
-        let weight = photo.weight.ratio(settings).max(0.01);
+        let ratio = photo.size.ratio().max(0.01);
         let mut best = 0_usize;
         let mut best_density = f64::INFINITY;
         for (index, region) in regions.iter().enumerate() {
-            let density = (loads[index] + weight) / region.area().max(EPS);
+            let density = (loads[index] + ratio) / region.area().max(EPS);
             if density < best_density - EPS {
                 best_density = density;
                 best = index;
             }
         }
-        loads[best] += weight;
+        loads[best] += ratio;
         buckets[best].push(photo.clone());
     }
 
@@ -1092,10 +1183,12 @@ fn layout_band_page_respecting_frames(
     settings: &Settings,
     page_index: u16,
     band: Rect,
+    suppressed: &[PhotoId],
 ) -> Vec<PlacedPhoto> {
     let usable = usable_rect(settings, page_index);
     let band_on_page = band_rect_on_page(band, settings, page_index);
-    layout_with_fixed_frames(photos, settings, usable, &[band_on_page])
+    let size_fixed = fixed_size_rects(photos, settings, usable, suppressed);
+    layout_with_fixed_frames(photos, settings, usable, &size_fixed, &[band_on_page])
         .unwrap_or_else(|| layout_around_band(photos, settings, page_index, band))
 }
 
@@ -1219,6 +1312,7 @@ pub fn solve(book: &Book) -> LayoutPlan {
     // Wird **vor** der Streifengeometrie benötigt, weil deren Höhe von der
     // Anzahl Restbilder auf dem Spread abhängt.
     let mut pages: Vec<(SectionId, Vec<Photo>)> = Vec::with_capacity(page_count);
+    let mut suppressed_full: Vec<PhotoId> = Vec::new();
     for section in &book.sections {
         let normal: Vec<Photo> = section
             .photos
@@ -1230,10 +1324,15 @@ pub fn solve(book: &Book) -> LayoutPlan {
             id: section.id.clone(),
             name: section.name.clone(),
             pages: section.pages,
-            photos: normal.clone(),
+            photos: normal,
         };
-        for block in paginate(&temp, settings) {
-            let photos: Vec<Photo> = block.iter().map(|&index| normal[index].clone()).collect();
+        let (blocks, suppressed) = paginate_with_suppression(&temp, settings);
+        suppressed_full.extend(suppressed);
+        for block in blocks {
+            let photos: Vec<Photo> = block
+                .iter()
+                .map(|&index| temp.photos[index].clone())
+                .collect();
             pages.push((section.id.clone(), photos));
         }
     }
@@ -1316,7 +1415,13 @@ pub fn solve(book: &Book) -> LayoutPlan {
                         .manual_frame
                         .is_some_and(|frame| frame.space == FrameSpace::Page)
                 }) {
-                    layout_band_page_respecting_frames(photos, settings, page_index, band_rect)
+                    layout_band_page_respecting_frames(
+                        photos,
+                        settings,
+                        page_index,
+                        band_rect,
+                        &suppressed_full,
+                    )
                 } else {
                     layout_around_band(photos, settings, page_index, band_rect)
                 };
@@ -1325,11 +1430,16 @@ pub fn solve(book: &Book) -> LayoutPlan {
                     photos,
                     settings,
                     usable_rect(settings, page_index),
+                    &suppressed_full,
                 );
             }
         } else {
-            page.areas =
-                layout_page_respecting_frames(photos, settings, usable_rect(settings, page_index));
+            page.areas = layout_page_respecting_frames(
+                photos,
+                settings,
+                usable_rect(settings, page_index),
+                &suppressed_full,
+            );
         }
         plan.pages.push(page);
     }
@@ -1350,49 +1460,54 @@ pub fn solve(book: &Book) -> LayoutPlan {
     plan
 }
 
-/// Stufe A: zerlegt die geordneten Fotos in zusammenhängende Blöcke.
-///
-/// Ein Block pro Einzelblatt. Die Reihenfolge bleibt damit als **grobe**
-/// Seitenzuordnung wirksam; die DP balanciert die **Gewichtssumme** pro Seite
-/// (Größe vor Reihenfolge, Beschluss 2026-12-03) statt die Fotoanzahl.
-/// Zusätzlich gehen Füllgrad und Leerseiten-Strafe ein.
-#[must_use]
-pub fn paginate(section: &Section, settings: &Settings) -> Vec<Vec<usize>> {
+/// Ein Pagination-Versuch: jeder **aktive** `Full`-Constraint bekommt eine
+/// Singleton-Seite. `suppressed` sind die IDs, deren Constraint schon
+/// zurückgenommen wurde (dann darf das Foto eine normale Seite teilen).
+fn try_paginate(
+    section: &Section,
+    settings: &Settings,
+    suppressed: &[PhotoId],
+) -> Option<Vec<Vec<usize>>> {
     let n = section.photos.len();
     let pages = usize::from(section.pages).max(1);
     if n == 0 {
-        return vec![Vec::new(); pages];
+        return Some(vec![Vec::new(); pages]);
     }
     if n <= pages {
         let mut blocks: Vec<Vec<usize>> = (0..pages).map(|_| Vec::new()).collect();
         for (index, block) in blocks.iter_mut().take(n).enumerate() {
             block.push(index);
         }
-        return blocks;
+        return Some(blocks);
     }
 
+    let active_full = |index: usize| -> bool {
+        let photo = &section.photos[index];
+        photo.size.is_full() && !suppressed.contains(&photo.id)
+    };
     let weights: Vec<f64> = section
         .photos
         .iter()
-        .map(|photo| photo.weight.ratio(settings).max(0.01))
+        .map(|photo| photo.size.ratio().max(0.01))
         .collect();
-    let total_weight: f64 = weights.iter().sum();
-    let target = (total_weight / pages as f64).max(EPS);
+    let total_ratio: f64 = weights.iter().sum();
+    let target = (total_ratio / pages as f64).max(EPS);
     let usable_area = usable_rect(settings, 1).area();
 
-    // block_cost[start][end] für 0 <= start < end <= n (end exklusiv).
     let mut block_cost = vec![vec![0.0; n + 1]; n + 1];
     for (start, costs) in block_cost.iter_mut().enumerate().take(n) {
         let mut sum = 0.0;
         for end in start..n {
             sum += weights[end];
             let count = end - start + 1;
-            let cost = if count > MAX_PHOTOS_PER_PAGE
+            let has_full = (start..=end).any(active_full);
+            let cost = if (has_full && count > 1)
+                || count > MAX_PHOTOS_PER_PAGE
                 || usable_area / (count as f64) < settings.min_slot_mm * settings.min_slot_mm
             {
                 INF
             } else {
-                let fill = estimate_fill(&section.photos[start..=end], settings);
+                let fill = estimate_fill(&section.photos[start..=end], settings, suppressed);
                 (1.0 - fill) + BALANCE_WEIGHT * ((sum - target) / target).powi(2)
             };
             costs[end + 1] = cost;
@@ -1426,20 +1541,8 @@ pub fn paginate(section: &Section, settings: &Settings) -> Vec<Vec<usize>> {
             }
         }
     }
-
     if dp[pages][n] >= INF {
-        // Fallback: gleichmäßig in Blöcke à maximal MAX_PHOTOS_PER_PAGE teilen.
-        let mut blocks: Vec<Vec<usize>> = (0..pages).map(|_| Vec::new()).collect();
-        let mut index = 0;
-        for block in &mut blocks {
-            let take = MAX_PHOTOS_PER_PAGE.min(n - index);
-            block.extend(index..index + take);
-            index += take;
-        }
-        if index < n {
-            blocks[pages - 1].extend(index..n);
-        }
-        return blocks;
+        return None;
     }
 
     let mut blocks = Vec::with_capacity(pages);
@@ -1450,16 +1553,62 @@ pub fn paginate(section: &Section, settings: &Settings) -> Vec<Vec<usize>> {
         end = start;
     }
     blocks.reverse();
-    blocks
+    Some(blocks)
+}
+
+/// Stufe A mit deterministischer **Constraint-Rücknahme** (Beschluss
+/// 2026-12-14): Ist die Singleton-Regel nicht erfüllbar, wird der letzte
+/// aktive `Full`-Constraint aufgehoben und erneut versucht. Geliefert werden
+/// die Blöcke **und** die zurückgenommenen Foto-IDs, damit der Solver deren
+/// feste Rahmen nicht doch noch setzt. Kein Foto geht verloren.
+fn paginate_with_suppression(
+    section: &Section,
+    settings: &Settings,
+) -> (Vec<Vec<usize>>, Vec<PhotoId>) {
+    let mut suppressed: Vec<PhotoId> = Vec::new();
+    loop {
+        if let Some(blocks) = try_paginate(section, settings, &suppressed) {
+            return (blocks, suppressed);
+        }
+        let last = section
+            .photos
+            .iter()
+            .rev()
+            .find(|photo| photo.size.is_full() && !suppressed.contains(&photo.id))
+            .map(|photo| photo.id.clone());
+        let Some(id) = last else {
+            // Alle Constraints zurückgenommen: gleichmäßige Fallback-Blöcke.
+            let pages = usize::from(section.pages).max(1);
+            let n = section.photos.len();
+            let mut blocks: Vec<Vec<usize>> = (0..pages).map(|_| Vec::new()).collect();
+            let mut index = 0;
+            for block in &mut blocks {
+                let take = MAX_PHOTOS_PER_PAGE.min(n - index);
+                block.extend(index..index + take);
+                index += take;
+            }
+            if index < n {
+                blocks[pages - 1].extend(index..n);
+            }
+            return (blocks, suppressed);
+        };
+        suppressed.push(id);
+    }
+}
+
+/// Öffentliche Stufe A für Tests und Aufrufer ohne Rücknahme-Information.
+#[must_use]
+pub fn paginate(section: &Section, settings: &Settings) -> Vec<Vec<usize>> {
+    paginate_with_suppression(section, settings).0
 }
 
 /// Füllgrad-Schätzer für Stufe A: dieselbe Berechnung wie Stufe B.
-fn estimate_fill(photos: &[Photo], settings: &Settings) -> f64 {
+fn estimate_fill(photos: &[Photo], settings: &Settings, suppressed: &[PhotoId]) -> f64 {
     let usable = usable_rect(settings, 1);
     if usable.area() <= EPS {
         return 0.0;
     }
-    let placed = layout_page(photos, settings, 1);
+    let placed = layout_page(photos, settings, 1, suppressed);
     (placed.iter().map(|photo| photo.rect_mm.area()).sum::<f64>() / usable.area()).clamp(0.0, 1.0)
 }
 
@@ -1468,7 +1617,7 @@ fn estimate_fill(photos: &[Photo], settings: &Settings) -> f64 {
 /// Reihenfolge weich.
 #[must_use]
 pub fn arrange_page(photos: &[Photo], settings: &Settings, page_index: u16) -> Vec<PlacedPhoto> {
-    layout_page(photos, settings, page_index)
+    layout_page(photos, settings, page_index, &[])
 }
 
 pub use crate::kernel::layout::usable_rect;
@@ -1477,7 +1626,7 @@ pub use crate::kernel::layout::usable_rect;
 /// exakt dieselbe Foto-Menge (gleiche Bewertungsfunktion wie `solve_rect`).
 #[cfg(test)]
 pub(crate) fn variant_scores(photos: &[Photo], settings: &Settings, usable: Rect) -> (f64, f64) {
-    let ordered = order_by_weight(photos, settings);
+    let ordered = order_by_size(photos);
     let geo = Geometry::new(&ordered, settings);
     let rows = solve_geometry(&geo, usable).score;
     let transposed = Rect::new(usable.y, usable.x, usable.h, usable.w);

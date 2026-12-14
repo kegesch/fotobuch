@@ -9,7 +9,7 @@ use std::{
 use crate::kernel::{
     events::Event,
     layout::LayoutPlan,
-    model::{Book, SwapHint},
+    model::{Book, PageHint, SwapHint},
     state::AppState,
 };
 
@@ -30,6 +30,7 @@ pub fn note_change(state: &mut AppState) {
     state.layout_dirty = true;
     state.last_layout_request_ms = Some(now_ms());
     state.swap_hint = None;
+    state.page_hint = None;
 }
 
 /// Verarbeitet Layout-Events.
@@ -51,6 +52,13 @@ pub fn handle(event: &Event, state: &mut AppState, _events: &mut VecDeque<Event>
             #[allow(clippy::assigning_clones)]
             {
                 state.swap_hint = hint.clone();
+            }
+            true
+        }
+        Event::PageHintReady(hint) => {
+            #[allow(clippy::assigning_clones)]
+            {
+                state.page_hint = hint.clone();
             }
             true
         }
@@ -120,6 +128,63 @@ impl HintState {
     }
 }
 
+/// Hintergrundsuche nach dem Vorschlag „Seite hinzufügen". Wie `HintState`
+/// ohne Async-Framework, mit Buchstand-Plausibilitätsprüfung gegen überholte
+/// Ergebnisse (Beschluss 2026-12-14).
+#[derive(Debug, Default)]
+pub struct PageHintState {
+    receiver: Option<Receiver<Option<PageHint>>>,
+    requested_book: Option<Book>,
+    busy: bool,
+}
+
+impl PageHintState {
+    /// Liefert das Ergebnis einmalig, verwirft es aber bei Buchänderung.
+    pub fn poll(&mut self, current: &Book) -> Option<Option<PageHint>> {
+        let Some(receiver) = &self.receiver else {
+            return None;
+        };
+        let settled = match receiver.try_recv() {
+            Ok(hint) => Some(hint),
+            Err(TryRecvError::Empty) => return None,
+            Err(TryRecvError::Disconnected) => Some(None),
+        };
+        self.receiver = None;
+        self.busy = false;
+        let requested = self.requested_book.take();
+        if requested.as_ref() != Some(current) {
+            return None;
+        }
+        settled
+    }
+
+    #[must_use]
+    pub const fn is_busy(&self) -> bool {
+        self.busy
+    }
+
+    /// Startet eine Suche, falls nicht schon eine läuft.
+    pub fn start(&mut self, book: &Book) -> bool {
+        if self.busy {
+            return false;
+        }
+        let (sender, receiver) = mpsc::channel();
+        let owned = book.clone();
+        let spawned = std::thread::Builder::new()
+            .name("page-hint".to_owned())
+            .spawn(move || {
+                let _ = sender.send(suggest::suggest_page(&owned));
+            });
+        if spawned.is_err() {
+            return false;
+        }
+        self.receiver = Some(receiver);
+        self.requested_book = Some(book.clone());
+        self.busy = true;
+        true
+    }
+}
+
 /// Wird jeden Frame aufgerufen: löst nach Ablauf des Debounce neu aus.
 pub fn tick(state: &AppState, events: &mut VecDeque<Event>) {
     if !state.layout_dirty {
@@ -166,6 +231,23 @@ mod hint_tests {
             sleep(Duration::from_millis(10));
         }
         panic!("Worker lieferte kein Ergebnis");
+    }
+
+    #[test]
+    fn page_worker_delivers_one_result_and_stops() {
+        let book = Book::new();
+        let mut worker = PageHintState::default();
+        assert!(worker.start(&book));
+        assert!(!worker.start(&book));
+        for _ in 0..200 {
+            if let Some(result) = worker.poll(&book) {
+                assert!(result.is_none(), "leeres Buch hat keinen Seiten-Hinweis");
+                assert!(!worker.is_busy());
+                return;
+            }
+            sleep(Duration::from_millis(10));
+        }
+        panic!("Seiten-Worker lieferte kein Ergebnis");
     }
 
     #[test]

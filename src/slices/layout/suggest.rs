@@ -10,16 +10,24 @@
 
 use crate::kernel::{
     layout::{usable_rect, LayoutPlan},
-    model::{Book, PhotoId, SwapHint},
+    model::{Book, PageHint, PhotoId, SwapHint},
 };
 
-use super::solver;
+use super::{metrics, solver};
 
 const EPS: f64 = 1e-6;
 /// Unterhalb dieses Füllgrads lohnt sich kein Hinweis.
 const MIN_WORST_FILL: f64 = 0.92;
 /// Harte Obergrenze der Solver-Ausführungen pro Suchlauf (Hintergrundthread).
 const MAX_CANDIDATES: usize = 64;
+/// Mindestgewinn in Prozent der Fitness, bevor ein Seiten-Hinweis erscheint.
+const MIN_PAGE_GAIN: f64 = 2.0;
+/// Spiegelt `sections::MAX_SECTION_PAGES` — kein Slice-Import (VSA §3).
+const MAX_HINT_PAGES: u16 = 250;
+/// Harte Obergrenze probter Sektionen pro Suchlauf.
+const MAX_HINT_SECTIONS: usize = 32;
+/// Maximal akzeptierte Crop-Verschlechterung durch eine zusätzliche Seite.
+const MAX_CROP_REGRESSION: f64 = 0.02;
 
 /// Füllgrad einer Seite und der schlechtesten nicht-leeren Seite.
 fn fill(book: &Book, plan: &LayoutPlan) -> (f64, f64) {
@@ -153,10 +161,57 @@ pub fn suggest_swap(book: &Book) -> Option<SwapHint> {
     })
 }
 
+/// Sucht die Sektion, in der eine zusätzliche Seite am meisten hilft.
+///
+/// Vergleich mit echten Solver-Läufen (Beschluss 2026-12-14). Reine, deterministische
+/// Funktion: für jede Sektion wird ein echter Solver-Lauf mit `pages + 1`
+/// verglichen. Weißfläche muss sinken, der Crop darf nicht nennenswert
+/// schlechter werden; sonst gibt es keinen Hinweis. Der Benutzer entscheidet
+/// per Badge-Klick — die Seite wird hier nicht hinzugefügt.
+#[must_use]
+pub fn suggest_page(book: &Book) -> Option<PageHint> {
+    let base_plan = solver::solve(book);
+    let base = metrics::measure(book, &base_plan);
+    let base_fitness = base.default_fitness();
+    if base_fitness <= EPS {
+        return None;
+    }
+    let mut best: Option<PageHint> = None;
+    for (index, section) in book.sections.iter().enumerate().take(MAX_HINT_SECTIONS) {
+        if section.photos.is_empty() || section.pages >= MAX_HINT_PAGES {
+            continue;
+        }
+        let mut candidate = book.clone();
+        candidate.sections[index].pages += 1;
+        let plan = solver::solve(&candidate);
+        let measured = metrics::measure(&candidate, &plan);
+        if measured.free_ratio >= base.free_ratio - EPS
+            || measured.weighted_crop_loss_ratio
+                > base.weighted_crop_loss_ratio + MAX_CROP_REGRESSION
+        {
+            continue;
+        }
+        let gain = (base_fitness - measured.default_fitness()) / base_fitness * 100.0;
+        if gain < MIN_PAGE_GAIN {
+            continue;
+        }
+        if best
+            .as_ref()
+            .is_none_or(|current| gain > current.gain + EPS)
+        {
+            best = Some(PageHint {
+                section_id: section.id.clone(),
+                gain,
+            });
+        }
+    }
+    best
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::kernel::model::{Book, CropCenter, Photo, PhotoSize, Section};
+    use crate::kernel::model::{Book, CropCenter, Photo, PhotoSize, Section, SectionId};
 
     fn photo(id: &str, portrait: bool, size: PhotoSize) -> Photo {
         Photo {
@@ -225,6 +280,46 @@ mod tests {
         for id in [&hint.photo_id, &hint.partner_id] {
             assert!(section.photos.iter().any(|photo| &photo.id == id));
         }
+    }
+
+    #[test]
+    fn page_suggestion_is_deterministic_and_rewarding() {
+        let mut book = Book::new();
+        book.sections.push(Section {
+            id: SectionId::from_literal("a"),
+            name: "A".to_owned(),
+            pages: 1,
+            photos: (0..6)
+                .map(|index| {
+                    photo(
+                        &format!("p{index}"),
+                        index % 2 == 0,
+                        PhotoSize::ThreeQuarter,
+                    )
+                })
+                .collect(),
+        });
+        let first = suggest_page(&book);
+        assert_eq!(first, suggest_page(&book), "rein und deterministisch");
+        let hint = first.expect("dieses Fixture hat einen lohnenden Tausch");
+        assert_eq!(hint.section_id, SectionId::from_literal("a"));
+        assert!(hint.gain >= MIN_PAGE_GAIN && hint.gain < 100.0);
+    }
+
+    #[test]
+    fn page_suggestion_needs_a_dense_section() {
+        assert!(suggest_page(&Book::new()).is_none(), "leeres Buch");
+        let mut book = Book::new();
+        book.sections.push(Section {
+            id: SectionId::from_literal("a"),
+            name: "A".to_owned(),
+            pages: 2,
+            photos: vec![photo("p0", false, PhotoSize::ThreeQuarter)],
+        });
+        assert!(
+            suggest_page(&book).is_none(),
+            "eine leere Extra-Seite hilft nicht"
+        );
     }
 
     #[test]

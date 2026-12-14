@@ -152,6 +152,37 @@ fn icon_segments(rect: Rect, icon: SectionIcon) -> Vec<[Pos2; 2]> {
     }
 }
 
+/// Passiver Hinweis: eine zusätzliche Seite würde hier helfen.
+///
+/// Beschluss 2026-12-14. Der Klick fügt genau eine Seite hinzu (ein
+/// Undo-Schritt); ohne Klick bleibt alles unverändert.
+pub fn page_hint_badge(ui: &mut Ui, state: &AppState, events: &mut VecDeque<Event>, index: usize) {
+    let Some(hint) = state.page_hint.as_ref() else {
+        return;
+    };
+    let Some(section) = state.book.sections.get(index) else {
+        return;
+    };
+    if hint.section_id != section.id || section.pages >= super::MAX_SECTION_PAGES {
+        return;
+    }
+    let button = egui::Button::new(format!("+ Seite? (+{:.0} %)", hint.gain.max(0.0)));
+    if ui
+        .add(button)
+        .on_hover_text(format!(
+            "Eine zusätzliche Seite verbessert die Gesamt-Fitness um ca. {:.0} %.
+Nur nach einem Klick wird sie eingefügt ( ein Undo-Schritt).",
+            hint.gain.max(0.0)
+        ))
+        .clicked()
+    {
+        events.push_back(Event::SectionPagesChanged(
+            section.id.clone(),
+            section.pages + 1,
+        ));
+    }
+}
+
 /// Deutsche Seitenanzahl für Kopf und Seiten-Buttons.
 #[must_use]
 pub fn page_count_label(pages: u16) -> String {

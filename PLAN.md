@@ -135,6 +135,17 @@ alte `*.foto.json` laden die Gewichtsnamen über Serde-Aliase (`Large` → `Full
 usw.). Der Slice `sizes` besitzt UI, Logik und Tests. Details:
 `docs/VALIDATION.md` L1.24.
 
+**Neu (2026-12-14, ausdrückliche Nutzer-Freigabe): passiver Hinweis „Seite
+hinzufügen".** Neben dem Tausch-Hinweis berechnet `layout::suggest::suggest_page`
+für jede Sektion einen echten Solver-Lauf mit `pages + 1`. Nur wenn Weißfläche
+sinkt, der Crop nicht nennenswert schlechter wird und die Gesamt-Fitness um
+mindestens 2 % steigt, erscheint an der Sektion ein Badge (`+ Seite? (+x %)`).
+Der Klick fügt genau eine Seite ein (ein Undo-Schritt); ohne Klick bleibt
+`Section.pages` unverändert. Die Suche läuft wie der Tausch-Hinweis in einem
+`std::thread` + `mpsc`, überholte Ergebnisse werden verworfen. Das Ergebnis
+liegt als `PageHint` im `AppState` (kein Persistenzformat). Details:
+`docs/VALIDATION.md` L1.25.
+
 **Korrektur 2026-12-08, zweiter Teil (Lazy Loading, ausdrückliche
 Nutzer-Freigabe):** Der Nutzer möchte in der Sidebar **immer Previews** und
 den Download erst **beim Drop in die Sektion**; für HEIC „download + jpg

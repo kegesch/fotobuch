@@ -237,6 +237,18 @@ pub struct SwapHint {
     pub gain: f64,
 }
 
+/// Passiver Layout-Vorschlag des `layout`-Slices: eine zusätzliche Seite in
+/// dieser Sektion würde die Gesamt-Fitness verbessern (Beschluss 2026-12-14).
+///
+/// Liegt im geteilten `AppState` (kein Persistenzformat). Der Nutzer entscheidet
+/// per Badge-Klick; bis dahin bleibt `Section.pages` unverändert.
+#[derive(Clone, Debug, PartialEq)]
+pub struct PageHint {
+    pub section_id: SectionId,
+    /// Relative Fitness-Verbesserung in Prozent der bisherigen Fitness.
+    pub gain: f64,
+}
+
 /// Koordinatensystem eines manuell gesetzten Bildrahmens.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub enum FrameSpace {

@@ -388,6 +388,26 @@ die Nutzbreite. Headless geprüft in `kernel::model`, `slices::sizes` und
     ThreeQuarter | Half | Quarter`; neue Projekte schreiben `size` und
     bleiben ohne das Feld kompakt lesbar.
 
+### L1.25 — Passiver Hinweis „Seite hinzufügen" (Beschluss 2026-12-14)
+
+Wie der Tausch-Hinweis (L1.23) rein, deterministisch und passiv; das
+Badge-Aussehen ist L4. Geprüft in `slices/layout/suggest.rs`,
+`slices/layout/use_case.rs` und `kernel/state.rs`.
+
+43. **Echter Solver-Vergleich:** Für jede Sektion mit Fotos und `pages < 250`
+    wird ein vollständiger `solve` mit `pages + 1` gerechnet. Der Hinweis
+    erscheint nur, wenn die freie Fläche **sinkt**, der gewichtete Crop-Verlust
+    um höchstens 0,02 schlechter wird und die Gesamt-Fitness um mindestens 2 %
+    steigt. Zwei Aufrufe liefern denselben Vorschlag (kein RNG/GA).
+44. **Nicht destruktiv:** Ohne Klick bleibt `Section.pages` unverändert; der
+    Hinweis ist nicht im `*.foto.json` gespeichert. `AppState::touch()` verwirft
+    ihn bei jeder Buchänderung, der Worker verwirft überholte Ergebnisse per
+    Buchstand-Vergleich.
+45. **Ein Undo-Schritt:** Der Badge-Klick löst `SectionPagesChanged(id,
+    pages + 1)` aus; die bestehende Slice-Logik klemmt auf `1 … 250` und
+    markiert das Buch dirty. Genau ein Undo-Schritt stellt die alte Seitenzahl
+    wieder her.
+
 ## L2 — `.mcfx`-Export
 
 ### `cargo test --test export_roundtrip`

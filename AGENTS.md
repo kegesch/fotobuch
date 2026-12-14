@@ -76,6 +76,15 @@ optionalen Backup-Zeile `data.mcf~` (SPEC-24). Der Export rekonstruiert die
 nur ein Herkunftsmarker. „Vorlage entfernen“ behält die Seitenmaße und schaltet
 sie wieder manuell. Alte Projekte ohne `embedded_template` laden weiterhin.
 
+**Relative Größen + Seiten-Hinweis (Beschluss 2026-12-14, ausdrückliche
+Nutzer-Freigabe):** `PhotoSize` ersetzt `Weight`; `Full` ist eine harte
+Constraint über die volle Nutzhöhe (Hochkant) bzw. -breite (Quer), Cover-Crop
+innerhalb der Kappe. Zusätzlich zeigt die Sektionsleiste passiv an, wenn eine
+zusätzliche Seite die Gesamt-Fitness messbar verbessert (`suggest_page`,
+Hintergrundthread, `PageHint` im `AppState` ohne Persistenz). Der Badge-Klick
+ist ein Undo-Schritt, ohne Klick bleibt die Seitenzahl unverändert. Details:
+`docs/VALIDATION.md` L1.24 / L1.25.
+
 ## 2. Harte Verben — NIEMALS tun
 
 - ❌ **Kein Strecken und kein destruktives Cropping.** Fotos werden nie verzerrt und die

@@ -5,7 +5,7 @@ use std::path::PathBuf;
 
 use crate::kernel::{
     layout::LayoutPlan,
-    model::{Book, SwapHint},
+    model::{Book, PageHint, SwapHint},
 };
 
 /// Zustand, den alle Slices über `&mut AppState` sehen.
@@ -23,6 +23,8 @@ pub struct AppState {
     pub last_layout_request_ms: Option<u128>,
     /// Letzter passiver Tausch-Vorschlag des `layout`-Slices (kein Persistenzformat).
     pub swap_hint: Option<SwapHint>,
+    /// Letzter passiver Vorschlag „Seite hinzufügen" (kein Persistenzformat).
+    pub page_hint: Option<PageHint>,
 }
 
 impl Default for AppState {
@@ -37,6 +39,7 @@ impl Default for AppState {
             layout_dirty: true,
             last_layout_request_ms: None,
             swap_hint: None,
+            page_hint: None,
         }
     }
 }
@@ -60,6 +63,7 @@ impl AppState {
         self.dirty = true;
         self.layout_dirty = true;
         self.swap_hint = None;
+        self.page_hint = None;
     }
 }
 
@@ -75,6 +79,20 @@ mod tests {
         };
         state.touch();
         assert!(state.dirty && state.layout_dirty);
+    }
+
+    #[test]
+    fn touch_discards_a_stale_page_hint() {
+        use crate::kernel::model::{PageHint, SectionId};
+        let mut state = AppState {
+            page_hint: Some(PageHint {
+                section_id: SectionId::from_literal("s"),
+                gain: 4.0,
+            }),
+            ..AppState::default()
+        };
+        state.touch();
+        assert!(state.page_hint.is_none());
     }
 
     #[test]

@@ -60,6 +60,7 @@ struct App {
     auto_ui: auto::ui::UiState,
     preview_ui: preview::ui::UiState,
     hint_state: layout::use_case::HintState,
+    page_hint_state: layout::use_case::PageHintState,
     show_settings: bool,
     show_export: bool,
     show_auto: bool,
@@ -242,6 +243,7 @@ impl App {
             // rechnet unabhängig weiter und liefert `SwapHintReady` zurück.
             if layout_ready {
                 self.hint_state.start(&self.state.book);
+                self.page_hint_state.start(&self.state.book);
             }
         }
     }
@@ -266,6 +268,9 @@ impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         if let Some(hint) = self.hint_state.poll(&self.state.book) {
             self.events.push_back(Event::SwapHintReady(hint));
+        }
+        if let Some(hint) = self.page_hint_state.poll(&self.state.book) {
+            self.events.push_back(Event::PageHintReady(hint));
         }
         while let Some(result) = self.photos_ui.loader.try_recv() {
             match result.data {
@@ -554,6 +559,12 @@ fn board(
                         let (_, dropped) =
                             ui.dnd_drop_zone::<PathBuf, _>(egui::Frame::NONE, |ui| {
                                 sections::ui::section_header(ui, state, events, section_index);
+                                sections::ui::page_hint_badge(
+                                    ui,
+                                    state,
+                                    events,
+                                    section_index,
+                                );
                                 ui.label(
                                     egui::RichText::new(
                                         "Bilder hier ablegen oder unten auf eine Doppelseite ziehen",

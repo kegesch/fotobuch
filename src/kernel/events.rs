@@ -5,7 +5,9 @@ use std::{path::PathBuf, sync::Arc};
 
 use crate::kernel::{
     layout::LayoutPlan,
-    model::{Book, CropCenter, ManualFrame, PhotoId, PhotoSize, SectionId, Settings, SwapHint},
+    model::{
+        Book, CropCenter, ManualFrame, PageHint, PhotoId, PhotoSize, SectionId, Settings, SwapHint,
+    },
 };
 
 /// Dekodiertes Vorschaubild (256 px, RGBA8) aus dem Hintergrundthread.
@@ -148,6 +150,8 @@ pub enum Event {
     LayoutReady(LayoutPlan),
     /// Ergebnis der Hintergrundsuche nach einem lohnenden Tausch (Same-Section).
     SwapHintReady(Option<SwapHint>),
+    /// Ergebnis der Hintergrundsuche „Seite hinzufügen lohnt sich".
+    PageHintReady(Option<PageHint>),
 
     // export_cewe
     /// Buch als `.mcfx` exportieren.

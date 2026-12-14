@@ -243,37 +243,45 @@ fn assert_invariants(book: &Book, plan: &LayoutPlan) {
     // Bänder (M4) und manuelle Rahmen sind bewusst ausgenommen. Zeilen/
     // Spalten selbst sind durch die generische Abstandsprüfung oben mit
     // mindestens gap_mm getrennt. L1.7 prüft die Flächenproportionalität.
-    let has_manual_frame = book
-        .sections
-        .iter()
-        .flat_map(|section| &section.photos)
-        .any(|photo| photo.manual_frame.is_some());
-    if !has_manual_frame {
-        for page in &plan.pages {
-            if page.empty {
-                continue;
-            }
-            let usable = solver::usable_rect(&book.settings, page.page_index);
-            let row_tight = tight_groups(&page.areas, true).into_iter().all(|group| {
-                let first = group[0].rect_mm;
-                group
-                    .iter()
-                    .all(|area| (area.rect_mm.h - first.h).abs() < EPS)
-                    && (first.x - usable.x).abs() < EPS
-            });
-            let column_tight = tight_groups(&page.areas, false).into_iter().all(|group| {
-                let first = group[0].rect_mm;
-                group
-                    .iter()
-                    .all(|area| (area.rect_mm.w - first.w).abs() < EPS)
-                    && (first.y - usable.y).abs() < EPS
-            });
-            assert!(
-                row_tight || column_tight,
-                "weder zeilen- noch spaltenbündig auf Seite {}",
-                page.page_index
-            );
+    for page in &plan.pages {
+        if page.empty {
+            continue;
         }
+        // Feste Rahmen (manuell gezogen oder `Full` mit nativer Querachse)
+        // brechen die durchgehenden Zeilen-/Spaltenlinien bewusst — die
+        // übrigen Fotos fließen um sie herum (Beschluss 2026-12-14).
+        let has_fixed = page.areas.iter().any(|area| {
+            book.sections
+                .iter()
+                .flat_map(|section| &section.photos)
+                .any(|photo| {
+                    photo.id == area.photo_id
+                        && (photo.manual_frame.is_some() || photo.size.is_full())
+                })
+        });
+        if has_fixed {
+            continue;
+        }
+        let usable = solver::usable_rect(&book.settings, page.page_index);
+        let row_tight = tight_groups(&page.areas, true).into_iter().all(|group| {
+            let first = group[0].rect_mm;
+            group
+                .iter()
+                .all(|area| (area.rect_mm.h - first.h).abs() < EPS)
+                && (first.x - usable.x).abs() < EPS
+        });
+        let column_tight = tight_groups(&page.areas, false).into_iter().all(|group| {
+            let first = group[0].rect_mm;
+            group
+                .iter()
+                .all(|area| (area.rect_mm.w - first.w).abs() < EPS)
+                && (first.y - usable.y).abs() < EPS
+        });
+        assert!(
+            row_tight || column_tight,
+            "weder zeilen- noch spaltenbündig auf Seite {}",
+            page.page_index
+        );
     }
 
     assert_frame_aspects(book, plan);
@@ -461,7 +469,9 @@ fn screenshot_book_keeps_all_invariants() {
 fn photo_sizes_change_the_layout() {
     let mut book = fixture(Settings::default());
     let default_plan = solver::solve(&book);
-    book.sections[0].photos[1].size = PhotoSize::Quarter;
+    // p2 liegt neben einem `Full`-Rahmen und wird von dessen Restregion
+    // bestimmt; p3 liegt auf einer reinen Auto-Seite und ist der echte Hebel.
+    book.sections[0].photos[2].size = PhotoSize::Quarter;
     let changed_plan = solver::solve(&book);
     assert_ne!(
         default_plan, changed_plan,
@@ -533,8 +543,9 @@ fn frame_area_follows_weight_for_comparable_aspects() {
     book.sections.push(Section {
         id: SectionId::from_literal("s1"),
         name: "Groesse".to_owned(),
-        // Das `Full`-Foto bekommt eine eigene Seite; die drei kleineren
-        // teilen sich die zweite (Beschluss 2026-12-14).
+        // Das `Full`-Foto füllt die Hauptachse; die drei kleineren liegen
+        // auf der zweiten Seite, damit ihre Flächen vergleichbar bleiben
+        // (Beschluss 2026-12-14).
         pages: 2,
         photos: vec![
             photo("large", 1200, 900, PhotoSize::Full),
@@ -590,7 +601,9 @@ fn single_photo_fills_its_slot() {
         id: SectionId::from_literal("s1"),
         name: "einzeln".to_owned(),
         pages: 1,
-        photos: vec![photo("p1", 4000, 3000, PhotoSize::Full)],
+        // Hier geht es um das *Auto*-Layout: ein weiches Foto nutzt die volle
+        // Breite. `Full` behält bewusst die native AR und füllt nicht 90 %.
+        photos: vec![photo("p1", 4000, 3000, PhotoSize::ThreeQuarter)],
     });
     let plan = solver::solve(&book);
     assert_invariants(&book, &plan);
@@ -679,7 +692,9 @@ fn columns_beat_rows_on_mixed_pages() {
         name: "Gemischt".to_owned(),
         pages: 1,
         photos: vec![
-            photo("large_tall", 1000, 2000, PhotoSize::Full),
+            // Reines Auto-Fixture für Zeilen-vs-Spalten: kein `Full`-Rahmen,
+            // sonst bestimmt der feste Rahmen die Bündigkeit.
+            photo("large_tall", 1000, 2000, PhotoSize::ThreeQuarter),
             photo("medium_tall", 1200, 1800, PhotoSize::ThreeQuarter),
             photo("small_square", 1400, 1400, PhotoSize::Half),
             photo("tiny_wide", 2000, 1000, PhotoSize::Quarter),
@@ -790,6 +805,16 @@ fn bands_fill_the_usable_extent() {
     let plan = solver::solve(&book);
     for page in &plan.pages {
         if page.empty {
+            continue;
+        }
+        // `Full`-Fotos sind feste Rahmen; um sie herum gibt es keine
+        // durchgehenden Zeilen-/Spaltenlinien (Beschluss 2026-12-14).
+        if page.areas.iter().any(|area| {
+            book.sections
+                .iter()
+                .flat_map(|section| &section.photos)
+                .any(|photo| photo.id == area.photo_id && photo.size.is_full())
+        }) {
             continue;
         }
         let usable = solver::usable_rect(&book.settings, page.page_index);

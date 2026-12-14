@@ -472,8 +472,9 @@ fn areas_are_direct_children_of_content_pages() {
     assert_eq!(image_areas(opening), 1, "Seite 1 liegt im emptypage");
     assert_eq!(image_areas(first_normal), 0, "normalpage 1 bleibt leer");
 
-    // SPEC-19: left/top sind signierte 0,1-mm-Offsets. Der Reader muss daraus
-    // exakt den 40-Pixel-Crop des ersten Fixture-Fotos rekonstruieren.
+    // SPEC-19: left/top sind signierte 0,1-mm-Offsets. Das erste Fixture-Foto
+    // ist `Full` mit nativer Querachse (Beschluss 2026-12-14) ⇒ kein Crop,
+    // also offsets 0. Die Vorzeichenlogik bleibt unverändert.
     let first_area = root
         .children
         .iter()
@@ -507,9 +508,10 @@ fn areas_are_direct_children_of_content_pages() {
         .expect("scale")
         .parse()
         .expect("Zahl");
-    assert!(((-40.0_f64).mul_add(-scale, left)).abs() < 1e-3);
-    assert!(top.abs() < 1e-6);
-    assert!(((0.5 - left / scale).trunc() - 40.0).abs() < f64::EPSILON);
+    assert!(
+        left.abs() < 1e-3 && top.abs() < 1e-6 && scale > 0.0,
+        "native Full-AR ⇒ Identity-Crop: left={left}, top={top}, scale={scale}"
+    );
 
     fs::remove_dir_all(&dir).ok();
 }

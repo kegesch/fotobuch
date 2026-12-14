@@ -245,12 +245,14 @@ fn golden_metrics_stay_within_explicit_bounds() {
         worst_allowed
     );
 
-    // Gemessene Golden-Werte nach der Spaltenvariante (2026-12-13) als
-    // Obergrenzen mit Luft: frei 0.0565, gewichteter Crop 0.2530,
-    // max 0.3333, Fitness 0.3324. Vorher (Zeilen-only, 2026-12-06):
-    // 0.0584 / 0.2857 / 0.3333 / 0.3666. Siehe docs/VALIDATION.md L1.17.
+    // Gemessene Golden-Werte nach „Full mit nativer Querachse" (2026-12-14)
+    // als Obergrenzen mit Luft: frei 0.1396, gewichteter Crop 0.1667,
+    // max 0.3333, Fitness 0.3234. Die freie Fläche ist bewusst höher als
+    // zuvor (0.0565): ein `Full`-Rahmen behält die native AR und lässt daher
+    // Weißraum, dafür sinkt der Crop deutlich (0.2530 → 0.1667) und die
+    // Fitness verbessert sich (0.3324 → 0.3234). Siehe docs/VALIDATION.md L1.17.
     assert!(
-        m.free_ratio <= 0.08,
+        m.free_ratio <= 0.16,
         "zu viel freie Fläche: {:.4}",
         m.free_ratio
     );

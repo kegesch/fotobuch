@@ -57,8 +57,9 @@ pub fn photo_options(
     });
     ui.label(
         egui::RichText::new(
-            "„Ganz“ füllt die Seitenhöhe (Hochkant) bzw. -breite (Quer). \
-             Der Crop bleibt nicht-destruktiv (max. 1/3) und ist in dm verschiebbar.",
+            "„Ganz“ füllt die Seitenhöhe (Hochkant) bzw. -breite (Quer) bei \
+             nativem Seitenverhältnis — ohne Crop. Daneben bleibt Platz für \
+             weitere Bilder; die anderen Stufen füllen die Seite weich.",
         )
         .small()
         .weak(),

@@ -78,8 +78,8 @@ sie wieder manuell. Alte Projekte ohne `embedded_template` laden weiterhin.
 
 **Relative Größen + Seiten-Hinweis (Beschluss 2026-12-14, ausdrückliche
 Nutzer-Freigabe):** `PhotoSize` ersetzt `Weight`; `Full` ist eine harte
-Constraint über die volle Nutzhöhe (Hochkant) bzw. -breite (Quer), Cover-Crop
-innerhalb der Kappe. Zusätzlich zeigt die Sektionsleiste passiv an, wenn eine
+Constraint über die volle Nutzhöhe (Hochkant) bzw. -breite (Quer) bei
+**nativer** anderer Achse, sodass weitere Bilder daneben Platz finden. Zusätzlich zeigt die Sektionsleiste passiv an, wenn eine
 zusätzliche Seite die Gesamt-Fitness messbar verbessert (`suggest_page`,
 Hintergrundthread, `PageHint` im `AppState` ohne Persistenz). Der Badge-Klick
 ist ein Undo-Schritt, ohne Klick bleibt die Seitenzahl unverändert. Details:
@@ -114,7 +114,10 @@ ist ein Undo-Schritt, ohne Klick bleibt die Seitenzahl unverändert. Details:
   `<cutout>` bleibt in beiden Fällen nicht-destruktiv und verschiebbar;
   `PhotoSize` wirkt im Auto-Layout als Flächenschlüssel nur **weich** innerhalb
   dieser Grenzen (ersetzt die strikte „Fläche ∝ Gewicht, unabhängig vom
-  Seitenverhältnis" von 2026-12-03). Siehe `docs/VALIDATION.md` L1.14.
+  Seitenverhältnis" von 2026-12-03). `PhotoSize::Full` ist zusätzlich eine **fixe Constraint**:
+  volle Nutzhöhe bei Hochkant, volle Nutzbreite bei Quer, die andere Achse
+  bleibt **nativ** (kein Cover) — dadurch bleibt Platz für weitere Bilder.
+  Die harte Kappe gilt unverändert. Siehe `docs/VALIDATION.md` L1.14 / L1.24.
 - ❌ Keine Texte, Überschriften, Hintergründe, Cliparts, Rahmen, Schatten, Masken,
   TextArt oder alternative Layout-Modi.
 - ❌ Kein `.mcf` / `.xmcf`-Legacy-Export, kein PDF-Export, keine QLayout-Interop.
@@ -154,7 +157,7 @@ src/slices/<name>/ ui.rs · use_case.rs · store.rs · mod.rs · tests/
 - **Domain rechnet in mm (`f64`)**. Die Umrechnung `× 10` in 0,1-mm-CEWE-Einheiten passiert
   **ausschließlich** in `slices/export_cewe/page_mapper.rs`.
 - Float-Vergleiche immer mit ε (`clippy::float_cmp = warn`).
-- Relative `PhotoSize` statt Gewichte (Beschluss 2026-12-14, ausdrückliche Nutzer-Freigabe): `Full 1,0 / ThreeQuarter 0,75 / Half 0,5 / Quarter 0,25` als Anteil der **längeren Nutzachse des Blatts** — Hochkant = Nutzhöhe, Quer = Nutzbreite. Die drei kleineren Stufen wirken als **weicher** Flächenschlüssel, gedeckelt durch `frame_aspect_bounds_with_cap`. `Full` ist eine **fixe Constraint** (volle Achse, Cover-Crop innerhalb der harten Kappe) und bekommt eine eigene Seite; reichen die Seiten nicht, wird der Constraint deterministisch vom Buchende her zurückgenommen. Alte `*.foto.json` laden die Gewichtsnamen über Serde-Aliase. `Settings.ratios` entfällt. Siehe `docs/VALIDATION.md` L1.24.
+- Relative `PhotoSize` statt Gewichte (Beschluss 2026-12-14, ausdrückliche Nutzer-Freigabe): `Full 1,0 / ThreeQuarter 0,75 / Half 0,5 / Quarter 0,25` als Anteil der **längeren Nutzachse des Blatts** — Hochkant = Nutzhöhe, Quer = Nutzbreite. Die drei kleineren Stufen wirken als **weicher** Flächenschlüssel, gedeckelt durch `frame_aspect_bounds_with_cap`. `Full` ist eine **fixe Constraint** (volle Achse, andere Achse nativ ohne Cover, harte Kappe bleibt); andere Fotos fließen darum herum. Bei Kollision wird der spätere Constraint deterministisch zurückgenommen. Alte `*.foto.json` laden die Gewichtsnamen über Serde-Aliase. `Settings.ratios` entfällt. Siehe `docs/VALIDATION.md` L1.24.
 - **Auto-Layout (Beschluss 2026-12-13, ausdrückliche Nutzer-Freigabe):** Stufe B prüft pro Rechteck **Zeilen- und Spalten-Partitionen** mit derselben Kostenfunktion und wählt deterministisch die bessere (kein RNG, kein GA). Der `max_aspect_factor` betrifft **nur** das Auto-Layout; manuell gezogene Rahmen haben keine Crop-Kappe und werden beim Neuarrangieren anderer Fotos nie verworfen (ein schmaler Auto-Rahmen darf keinen Total-Fallback auslösen). Spalten sind das transponierte Dual: gemeinsame Breite, Höhen wassergefüllt innerhalb der AR-Grenzen, `gap_mm` in beiden Achsen. Bündigkeit heißt jetzt: durchgehende Zeilenlinien **oder** durchgehende Spaltenlinien (L1.6). Orientierung, AR-Cap und nicht-destruktiver `<cutout>` bleiben unverändert.
 - `gutter_mm` (Innenrand zur Falz) ist ein eigener Wert, nicht identisch mit `margin_mm`.
 - **Doppelseiten (SPEC-08):** `kernel::layout::spread_indices` ist die einzige Quelle der Wahrheit

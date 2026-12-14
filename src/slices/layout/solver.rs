@@ -769,12 +769,16 @@ fn sort_placed_by_size(photos: &[Photo], placed: &mut [PlacedPhoto]) {
     });
 }
 
-/// Geometrie einer `Full`-Constraint in mm (Beschluss 2026-12-14).
+/// Geometrie einer `Full`-Constraint in mm (Beschluss 2026-12-14, präzisiert
+/// 2026-12-14: **native Querachse**).
 ///
-/// Hochkant: Höhe = Nutzhöhe, Breite wird bis zur harten AR-Kappe gefüllt.
-/// Quer: Breite = Nutzbreite, Höhe wird bis zur harten AR-Kappe gefüllt.
-/// `cover_crop_uv` (SPEC-11/19) zeigt den nicht-destruktiven Ausschnitt; die
-/// Crop-Kappe `Settings.max_aspect_factor` bleibt in jedem Fall hart.
+/// Hochkant: Höhe = Nutzhöhe, Breite = native Aspect Ratio. Quer: Breite =
+/// Nutzbreite, Höhe = native Aspect Ratio. Die zweite Achse wird also bewusst
+/// **nicht** gecovert — dadurch bleibt neben dem großen Bild echter Platz für
+/// weitere Fotos. Die Crop-Kappe `Settings.max_aspect_factor` bleibt hart:
+/// die native AR liegt immer innerhalb `frame_aspect_bounds_with_cap`, und
+/// nach dem Klemmen auf die Nutzfläche wird die resultierende AR erneut
+/// geprüft. `cover_crop_uv` (SPEC-11/19) bleibt die einzige Ausschnittsquelle.
 fn full_size_rect(photo: &Photo, settings: &Settings, usable: Rect) -> Option<Rect> {
     let aspect = photo.aspect_ratio();
     let aspect = if aspect.is_finite() && aspect > EPS {
@@ -788,18 +792,18 @@ fn full_size_rect(photo: &Photo, settings: &Settings, usable: Rect) -> Option<Re
     }
     let min_slot = settings.min_slot_mm.max(0.0);
     let rect = if aspect > 1.0 {
-        // Querformat: volle Nutzbreite, Höhe cover-bis-zur-Kappe.
+        // Querformat: volle Nutzbreite, Höhe nativ ⇒ Platz darunter.
         let w = usable.w;
-        let h = (w / lower).min(usable.h);
+        let h = (w / aspect).min(usable.h);
         let frame_aspect = w / h.max(EPS);
         if !(frame_aspect >= lower - EPS && frame_aspect <= upper + EPS) {
             return None;
         }
         Rect::new(0.0, 0.0, w, h)
     } else {
-        // Hochkant (oder quadratisch): volle Nutzhöhe, Breite cover-bis-Kappe.
+        // Hochkant (oder quadratisch): volle Nutzhöhe, Breite nativ ⇒ Platz daneben.
         let h = usable.h;
-        let w = (h * upper).min(usable.w);
+        let w = (h * aspect).min(usable.w);
         let frame_aspect = w.max(EPS) / h;
         if !(frame_aspect >= lower - EPS && frame_aspect <= upper + EPS) {
             return None;
@@ -1481,10 +1485,6 @@ fn try_paginate(
         return Some(blocks);
     }
 
-    let active_full = |index: usize| -> bool {
-        let photo = &section.photos[index];
-        photo.size.is_full() && !suppressed.contains(&photo.id)
-    };
     let weights: Vec<f64> = section
         .photos
         .iter()
@@ -1500,9 +1500,7 @@ fn try_paginate(
         for end in start..n {
             sum += weights[end];
             let count = end - start + 1;
-            let has_full = (start..=end).any(active_full);
-            let cost = if (has_full && count > 1)
-                || count > MAX_PHOTOS_PER_PAGE
+            let cost = if count > MAX_PHOTOS_PER_PAGE
                 || usable_area / (count as f64) < settings.min_slot_mm * settings.min_slot_mm
             {
                 INF
@@ -1556,11 +1554,13 @@ fn try_paginate(
     Some(blocks)
 }
 
-/// Stufe A mit deterministischer **Constraint-Rücknahme** (Beschluss
-/// 2026-12-14): Ist die Singleton-Regel nicht erfüllbar, wird der letzte
-/// aktive `Full`-Constraint aufgehoben und erneut versucht. Geliefert werden
-/// die Blöcke **und** die zurückgenommenen Foto-IDs, damit der Solver deren
-/// feste Rahmen nicht doch noch setzt. Kein Foto geht verloren.
+/// Stufe A mit deterministischer **Constraint-Rücknahme** als Sicherheitsnetz:
+/// Ist die DP ausnahmsweise infeasibel, wird der letzte `Full`-Constraint
+/// aufgehoben und erneut versucht. Geliefert werden die Blöcke **und** die
+/// zurückgenommenen IDs, damit der Solver deren feste Rahmen nicht doch noch
+/// setzt. `Full` erzwingt heute **keine** Singleton-Seite mehr (native
+/// Querachse lässt Platz für weitere Fotos), daher bleibt die Liste normaler-
+/// weise leer. Kein Foto geht verloren.
 fn paginate_with_suppression(
     section: &Section,
     settings: &Settings,

@@ -124,13 +124,14 @@ Goldens. Details: [`docs/VALIDATION.md`](docs/VALIDATION.md) L1.23.
 Gewichte.** Die Größenangabe pro Foto ist kein weicher Flächenschlüssel mehr,
 sondern ein Anteil der **Seitenmaße**, getrennt nach Bildorientierung: Hochkant
 bezieht sich auf die Nutzhöhe, Quer auf die Nutzbreite. `Full` (1,0) ist eine
-**fixe Constraint** — das Bild geht über die volle Achse, die andere Achse wird
-innerhalb der harten AR-Kappe gefüllt (Cover-Crop, nicht-destruktiv). Die
-kleineren Stufen `ThreeQuarter` (0,75), `Half` (0,5) und `Quarter` (0,25)
-bleiben weiche Flächenschlüssel. Ein `Full`-Foto bekommt in der Pagination eine
-eigene Seite; sind es mehr als Seiten vorhanden, werden Constraints
-deterministisch vom Buchende her zurückgenommen (kein Foto-Verlust, kein
-Quetschen). `Weight`/`Settings.ratios` und der Slice `weights` entfallen;
+**fixe Constraint** — das Bild geht über die volle Achse, die andere Achse
+bleibt bei **nativer Aspect Ratio** (ausdrückliche Nutzer-Freigabe 2026-12-14,
+Präzisierung des ersten „Cover"-Entscheids), damit daneben Platz für weitere
+Bilder entsteht. Die harte AR-Kappe bleibt unverändert, der `<cutout>` bleibt
+nicht-destruktiv. Die kleineren Stufen `ThreeQuarter` (0,75), `Half` (0,5) und
+`Quarter` (0,25) bleiben weiche Flächenschlüssel. Die übrigen Fotos fließen um
+die festen Rahmen herum; kollidieren mehrere `Full`-Rahmen, wird der spätere
+Constraint deterministisch zurückgenommen (kein Foto-Verlust, kein Quetschen). `Weight`/`Settings.ratios` und der Slice `weights` entfallen;
 alte `*.foto.json` laden die Gewichtsnamen über Serde-Aliase (`Large` → `Full`
 usw.). Der Slice `sizes` besitzt UI, Logik und Tests. Details:
 `docs/VALIDATION.md` L1.24.

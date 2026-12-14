@@ -222,18 +222,20 @@ es gibt kein gemeinsames Minimum ohne Gewichtung, deshalb ein Sweep statt einer
 einzelnen „Wahrheitszahl".
 
 17. **Explizite Schranken** (`tests/layout_goldens.rs::golden_metrics_stay_within_explicit_bounds`):
-    gemessener Stand **nach** der Spaltenvariante (2026-12-13): `frei = 0.0565`,
-    `crop = 0.2737` (gewichtet `0.2530`), `max = 0.3333`, `fitness = 0.3324`.
-    Vorher (Zeilen-only, 2026-12-06): `0.0584 / 0.3056 / 0.2857 / 0.3333 / 0.3666`.
-    Der Snapshot wurde **bewusst** aktualisiert, weil alle Ziele besser sind
-    (streng besser bei Crop und Fitness) — nicht bloß kosmetisch. Obergrenzen:
-    `frei ≤ 0.08`, gewichteter `crop ≤ 0.31`, `max ≤ 0.34`,
-    `fitness ≤ 0.39`, `order_deviation ≤ 0.01`. Zusätzlich muss die aus
-    `frame_aspect_bounds` berechnete Kappe **exakt** der dokumentierten
+    gemessener Stand **nach** `Full` mit nativer Querachse (2026-12-14):
+    `frei = 0.1396`, `crop = 0.2072` (gewichtet `0.1667`), `max = 0.3333`,
+    `fitness = 0.3234`. Vorher (Spaltenvariante, 2026-12-13):
+    `0.0565 / 0.2737 / 0.2530 / 0.3333 / 0.3324`. Die freie Fläche ist
+    bewusst **höher** — ein `Full`-Rahmen behält die native AR und lässt
+    Weißraum —, dafür sinken Crop und Fitness deutlich. Der Snapshot wurde
+    bewusst aktualisiert; es ist ein Trade-off, keine Verschlechterung aller
+    Ziele. Obergrenzen: `frei ≤ 0.16`, gewichteter `crop ≤ 0.31`,
+    `max ≤ 0.34`, `fitness ≤ 0.39`, `order_deviation ≤ 0.01`. Zusätzlich muss
+    die aus `frame_aspect_bounds` berechnete Kappe **exakt** der dokumentierten
     `1 − 1/CAP` entsprechen (Golden läuft mit dem Standard-Cap 1,5; bei
     konfiguriertem `cap` gilt entsprechend `1 − 1/cap`, L1.14).
 18. **Pareto-Sweep** (`pareto_sweep_shows_the_free_area_crop_tradeoff`): 28
-    Konfigurationen über `gap_mm`, `ratios`, Blattbreite und Belegungsdichte
+    Konfigurationen über `gap_mm`, relative Größe, Blattbreite und Belegungsdichte
     liefern ≥ 2 nicht-dominierte Punkte (gemessen: 3). Die Ziele bleiben
     gegenläufig.
 19. **Folgen der Kappen-Korrektur (bewusst akzeptiert, Golden neu erzeugt):**
@@ -371,13 +373,16 @@ die Nutzbreite. Headless geprüft in `kernel::model`, `slices::sizes` und
     (`ratio = extent`), gedeckelt durch `frame_aspect_bounds_with_cap`.
     `Settings.ratios` und der Slice `weights` gibt es nicht mehr.
 40. **`Full` ist hart:** der Rahmen spannt die volle Nutzhöhe (Hochkant)
-    bzw. Nutzbreite (Quer); die andere Achse wird bis zur harten Kappe gefüllt
-    (Cover-Crop). Orientierungsregel und Cap bleiben unverändert, der
-    `<cutout>` bleibt nicht-destruktiv und verschiebbar (SPEC-11/19).
-    Ein `Full`-Foto bekommt in Stufe A eine **Singleton-Seite**; passen nicht
-    alle Constraints auf die vorhandenen Seiten, werden sie deterministisch
-    vom Buchende her zurückgenommen und bekommen normale Rahmen — kein Foto
-    geht verloren und keines wird in einen 3×4-mm-Rest gequetscht.
+    bzw. Nutzbreite (Quer), behält aber auf der anderen Achse die **native
+    Aspect Ratio** (ausdrückliche Nutzer-Freigabe 2026-12-14, Präzisierung
+    gegenüber dem ersten „Cover, Cap hart"-Entscheid). Dadurch bleibt echter
+    Platz für weitere Bilder daneben; die Rahmen fließen um den festen Rahmen
+    herum (kein Singleton-Zwang). Orientierungsregel und Cap bleiben hart,
+    der `<cutout>` bleibt nicht-destruktiv und verschiebbar (SPEC-11/19).
+    Kollidieren mehrere `Full`-Rahmen, werden die späteren deterministisch
+    zurückgenommen — kein Foto geht verloren und keines wird in einen
+    3×4-mm-Rest gequetscht. Seiten mit festen Rahmen sind von der Bündigkeits-
+    invariant L1.6 ausgenommen (wie manuell gezogene Rahmen).
 41. **Invarianten bleiben:** Für alle Seiten gelten weiterhin L1.1–L1.6
     (kein Überlappen, Ränder, `gap_mm`, AR-Kappe, Bündigkeit, weiche
     Reihenfolge). Die Golden-Fixtures `layout_golden.json` und

@@ -114,7 +114,7 @@ pub enum Event {
         second: PhotoId,
     },
     /// Vorschaubild ist fertig (vom `photos`-Thumb-Loader).
-    ThumbnailReady(PhotoId, ThumbData),
+    ThumbnailReady(PhotoId, PathBuf, ThumbData),
 
     // sizes
     /// Relative Größe eines einzelnen Fotos setzen (Beschluss 2026-12-14).

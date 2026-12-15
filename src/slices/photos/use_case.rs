@@ -8,7 +8,7 @@
 //! `open_folder` ersetzt die Ablage durch einen Ordner-Scan.
 
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     fs,
     hash::BuildHasher,
     path::{Path, PathBuf},
@@ -17,7 +17,7 @@ use std::{
 
 use crate::kernel::{
     events::{AutoSourcePhoto, Event, ThumbData},
-    model::{CropCenter, ImmichRef, Photo, PhotoId},
+    model::{Book, CropCenter, ImmichRef, Photo, PhotoId},
     state::AppState,
 };
 
@@ -31,6 +31,40 @@ pub fn next_id() -> PhotoId {
     PhotoId::new(format!("p{}", NEXT_ID.fetch_add(1, Ordering::Relaxed)))
 }
 
+/// Hebt den ID-Zähler über alle bereits im Buch vergebenen `pN`-IDs, damit
+/// neue Fotos nach dem Laden eines Projekts nie mit bestehenden kollidieren.
+fn reserve_book_ids(book: &Book) {
+    for section in &book.sections {
+        for photo in &section.photos {
+            let Some(number) = photo
+                .id
+                .as_str()
+                .strip_prefix('p')
+                .and_then(|rest| rest.parse::<u64>().ok())
+            else {
+                continue;
+            };
+            NEXT_ID.fetch_max(number.saturating_add(1), Ordering::Relaxed);
+        }
+    }
+}
+
+/// Gibt Ablagen-Einträgen, deren ID mit einem geladenen Buchfoto kollidiert,
+/// frische IDs. Pfadbasierte Texturen bleiben davon unberührt.
+fn rekey_colliding_library_ids(ui: &mut UiState, book: &Book) {
+    let book_ids: HashSet<&PhotoId> = book
+        .sections
+        .iter()
+        .flat_map(|section| &section.photos)
+        .map(|photo| &photo.id)
+        .collect();
+    for entry in &mut ui.library {
+        if book_ids.contains(&entry.id) {
+            entry.id = next_id();
+        }
+    }
+}
+
 /// Verarbeitet alle `photos`-Events.
 pub fn handle(
     event: &Event,
@@ -39,6 +73,16 @@ pub fn handle(
     ui: &mut UiState,
 ) -> bool {
     match event {
+        Event::BookLoaded(_) => {
+            reserve_book_ids(&state.book);
+            rekey_colliding_library_ids(ui, &state.book);
+            ui.reset_thumb_cache();
+            true
+        }
+        Event::ProjectNew | Event::Undo | Event::Redo => {
+            ui.reset_thumb_cache();
+            true
+        }
         Event::PhotosAdd(section_id, paths) => {
             let mut added = 0_usize;
             if let Some(section) = state.book.section_mut(section_id) {
@@ -140,8 +184,8 @@ pub fn handle(
             }
             true
         }
-        Event::ThumbnailReady(id, data) => {
-            ui.incoming.push((id.clone(), data.clone()));
+        Event::ThumbnailReady(id, path, data) => {
+            ui.incoming.push((id.clone(), path.clone(), data.clone()));
             true
         }
         _ => false,
@@ -361,6 +405,6 @@ pub fn request_thumbnails(state: &AppState, ui: &mut UiState) {
 
 /// Wandelt fertige Loader-Ergebnisse in `ThumbData` um (für die UI).
 #[must_use]
-pub fn take_incoming(ui: &mut UiState) -> Vec<(PhotoId, ThumbData)> {
+pub fn take_incoming(ui: &mut UiState) -> Vec<(PhotoId, PathBuf, ThumbData)> {
     std::mem::take(&mut ui.incoming)
 }

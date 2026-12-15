@@ -434,3 +434,45 @@ fn quick_insert_allows_photo_used_only_in_earlier_section() {
         other => panic!("Unerwartetes Event: {other:?}"),
     }
 }
+
+#[test]
+fn book_loaded_reserves_photo_ids_and_rekeys_library_collisions() {
+    let mut state = state_with_section();
+    let existing = crate::kernel::model::PhotoId::from_literal("p900000000");
+    state.book.sections[0]
+        .photos
+        .push(crate::kernel::model::Photo {
+            id: existing.clone(),
+            path: PathBuf::from("C:/Bilder/buch.jpg"),
+            px: (10, 10),
+            exif_rot: 0,
+            size: crate::kernel::model::PhotoSize::ThreeQuarter,
+            span: false,
+            crop_center: CropCenter::default(),
+            manual_frame: None,
+            immich: None,
+        });
+    let mut ui = UiState::default();
+    ui.library.push(super::ui::LibraryEntry {
+        id: existing.clone(),
+        path: PathBuf::from("C:/Bilder/ablage.jpg"),
+        captured_on: None,
+        capture_date_loaded: false,
+        in_source: true,
+    });
+    let mut events = VecDeque::new();
+    use_case::handle(
+        &Event::BookLoaded(state.book.clone()),
+        &mut state,
+        &mut events,
+        &mut ui,
+    );
+    assert_ne!(ui.library[0].id, existing, "Ablage-ID wird entkollidiert");
+    let next = use_case::next_id();
+    let number: u64 = next
+        .as_str()
+        .strip_prefix('p')
+        .and_then(|rest| rest.parse().ok())
+        .expect("numerische ID");
+    assert!(number > 900_000_000, "Zähler läuft oberhalb der Buch-IDs");
+}

@@ -73,8 +73,10 @@ struct HoverPreview {
 /// UI-Zustand des `photos`-Slices (gehört zum Slice, nicht zum Kernel).
 pub struct UiState {
     pub loader: ThumbLoader,
-    pub incoming: Vec<(PhotoId, ThumbData)>,
-    pub textures: HashMap<PhotoId, egui::TextureHandle>,
+    pub incoming: Vec<(PhotoId, PathBuf, ThumbData)>,
+    /// Nach Quellpfad abgelegt, nicht nach Foto-ID: dieselbe ID kann in Ablage
+    /// und Buch (oder nach Projektwechsel) auf verschiedene Bilder zeigen.
+    pub textures: HashMap<PathBuf, egui::TextureHandle>,
     pub library: Vec<LibraryEntry>,
     /// Pfad in der Ablage → persistente Immich-Referenz der zuletzt geöffneten
     /// Immich-Quelle. Bleibt auch nach dem Materialisieren erhalten, damit
@@ -114,7 +116,7 @@ impl std::fmt::Debug for UiState {
 impl UiState {
     /// Wandelt neu eingetroffene Thumbnails in egui-Texturen um.
     pub fn ingest_textures(&mut self, ctx: &egui::Context) {
-        for (id, data) in self.incoming.drain(..) {
+        for (id, path, data) in self.incoming.drain(..) {
             let image = egui::ColorImage::from_rgba_unmultiplied(
                 [data.width as usize, data.height as usize],
                 &data.rgba,
@@ -124,14 +126,24 @@ impl UiState {
                 image,
                 egui::TextureOptions::LINEAR,
             );
-            self.textures.insert(id, handle);
+            self.textures.insert(path, handle);
         }
     }
 
-    /// Textur für ein Foto, falls das Thumbnail schon fertig ist.
+    /// Textur für ein Bild, falls das Thumbnail schon fertig ist.
     #[must_use]
-    pub fn texture(&self, id: &PhotoId) -> Option<&egui::TextureHandle> {
-        self.textures.get(id)
+    pub fn texture(&self, path: &Path) -> Option<&egui::TextureHandle> {
+        self.textures.get(path)
+    }
+
+    /// Leert UI-Texturen und ausstehende Thumbnails nach einem
+    /// Projektwechsel/-Undo; der Loader liefert sie danach frisch aus dem
+    /// Decode-Cache erneut aus.
+    pub fn reset_thumb_cache(&mut self) {
+        self.incoming.clear();
+        self.textures.clear();
+        self.hover = None;
+        self.loader.reset_deliveries();
     }
 
     /// Merkt sich den Beginn eines Hovers. Ein anderer Foto-ID startet die
@@ -236,7 +248,7 @@ pub fn ui(ui: &mut Ui, state: &AppState, events: &mut VecDeque<Event>, ui_state:
                     let is_used = used.contains(&entry.path);
                     let path = entry.path.clone();
                     let id = entry.id.clone();
-                    let texture = ui_state.textures.get(&id).cloned();
+                    let texture = ui_state.textures.get(&entry.path).cloned();
                     let drag_id = Id::new(("library", id.as_str()));
                     let response = if quick_insert_mode {
                         let rect =
@@ -377,7 +389,7 @@ fn update_hover_preview(
         ui_state.clear_hover();
         return;
     };
-    let Some(texture) = ui_state.texture(&entry.id).cloned() else {
+    let Some(texture) = ui_state.texture(&entry.path).cloned() else {
         ui_state.clear_hover();
         return;
     };

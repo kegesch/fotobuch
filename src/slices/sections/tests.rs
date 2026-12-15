@@ -67,3 +67,29 @@ fn page_buttons_change_one_page_and_keep_the_limits() {
     );
     assert_eq!(state.book.sections[0].pages, super::MAX_SECTION_PAGES);
 }
+
+#[test]
+fn book_loaded_reserves_section_ids() {
+    let mut state = AppState::default();
+    state.book.sections.push(crate::kernel::model::Section::new(
+        SectionId::from_literal("s900000000"),
+        "Alt".to_owned(),
+    ));
+    let mut events = VecDeque::new();
+    use_case::handle(
+        &Event::BookLoaded(state.book.clone()),
+        &mut state,
+        &mut events,
+    );
+    use_case::handle(
+        &Event::SectionAdd("Neu".to_owned()),
+        &mut state,
+        &mut events,
+    );
+    let new_id = state.book.sections[1].id.as_str();
+    let number: u64 = new_id
+        .strip_prefix('s')
+        .and_then(|rest| rest.parse().ok())
+        .expect("numerische Sektions-ID");
+    assert!(number > 900_000_000);
+}

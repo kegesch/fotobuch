@@ -18,7 +18,11 @@ fn preview_receives_thumbnails_via_events() {
         rgba: std::sync::Arc::new(vec![255; 16]),
     };
     assert!(handle(
-        &Event::ThumbnailReady(PhotoId::from_literal("p"), data),
+        &Event::ThumbnailReady(
+            PhotoId::from_literal("p"),
+            std::path::PathBuf::from("bild.jpg"),
+            data,
+        ),
         &mut ui
     ));
     assert_eq!(ui.pending_count(), 1);

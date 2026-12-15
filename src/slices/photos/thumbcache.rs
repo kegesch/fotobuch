@@ -40,10 +40,15 @@ struct WorkerResult {
     data: Result<ThumbData, String>,
 }
 
-/// Fertiges Vorschaubild (oder Fehler) für eine Foto-ID.
+/// Fertiges Vorschaubild (oder Fehler) für eine Foto-ID samt Quellpfad.
+///
+/// Der Pfad gehört zum Ergebnis, damit die UI Texturen nach `(ID, Pfad)`
+/// ablegen kann. Gleiche IDs aus Ablage und Buch (oder aus zwei Projektständen)
+/// können so nie dieselbe Textur überschreiben.
 #[derive(Debug)]
 pub struct ThumbResult {
     pub id: PhotoId,
+    pub path: PathBuf,
     pub data: Result<ThumbData, String>,
 }
 
@@ -58,9 +63,11 @@ pub struct ThumbLoader {
     cache: HashMap<PathBuf, Result<ThumbData, String>>,
     /// In Arbeit: Pfad → alle Foto-IDs, die auf das Ergebnis warten.
     waiting: HashMap<PathBuf, Vec<PhotoId>>,
-    /// Schon bearbeitete IDs: verhindert, dass der Frame-laufende Aufruf von
-    /// `request_thumbnails` bei Cache-Treffern jeden Frame ein Ergebnis erzeugt.
-    seen: HashSet<PhotoId>,
+    /// Schon bearbeitete `(ID, Pfad)`-Paare: verhindert, dass der
+    /// Frame-laufende Aufruf von `request_thumbnails` bei Cache-Treffern jeden
+    /// Frame ein Ergebnis erzeugt. Gleiche IDs mit anderem Pfad dürfen erneut
+    /// angefordert werden.
+    seen: HashSet<(PhotoId, PathBuf)>,
     /// Abholbereite Ergebnisse für den Hauptthread.
     ready: VecDeque<ThumbResult>,
 }
@@ -103,12 +110,13 @@ impl ThumbLoader {
     /// Fordert ein Thumbnail an. Pro `(id)` genau eine Auslieferung; pro Pfad
     /// genau **ein** Decode-Auftrag. Weitere IDs hängen am selben Ergebnis.
     pub fn request(&mut self, id: PhotoId, path: PathBuf) {
-        if !self.seen.insert(id.clone()) {
+        if !self.seen.insert((id.clone(), path.clone())) {
             return;
         }
         if let Some(data) = self.cache.get(&path) {
             self.ready.push_back(ThumbResult {
                 id,
+                path,
                 data: data.clone(),
             });
             return;
@@ -124,6 +132,17 @@ impl ThumbLoader {
         });
     }
 
+    /// Vergisst ausstehende und bereits ausgelieferte Zuordnungen, behält aber
+    /// Decode-Cache, persistente Thumbnails und laufende Worker. Nach einem
+    /// Projektwechsel/-Undo fragt die UI erneut an; alte Worker-Ergebnisse
+    /// landen ohne wartende IDs nur noch im Pfad-Cache und können die neue
+    /// Anzeige nicht mehr vergiftet.
+    pub fn reset_deliveries(&mut self) {
+        self.seen.clear();
+        self.waiting.clear();
+        self.ready.clear();
+    }
+
     /// Nimmt das nächste fertige Thumbnail entgegen. Verdaut zunächst alle
     /// eingetroffenen Worker-Ergebnisse (Broadcast an die wartenden IDs) und
     /// liefert dann ein Ergebnis aus der Warteschlange.
@@ -135,6 +154,7 @@ impl ThumbLoader {
                 for id in ids {
                     self.ready.push_back(ThumbResult {
                         id,
+                        path: path.clone(),
                         data: data.clone(),
                     });
                 }
@@ -447,5 +467,34 @@ mod tests {
         }
         let got = collect(&mut loader, 1);
         assert_eq!(got.len(), 1, "eine ID wird genau einmal ausgeliefert");
+    }
+
+    #[test]
+    fn same_id_with_different_path_is_delivered_twice_with_paths() {
+        let mut loader = ThumbLoader::new();
+        let id = PhotoId::from_literal("same");
+        let first = PathBuf::from("C:/gibt-es-nicht/eins.jpg");
+        let second = PathBuf::from("C:/gibt-es-nicht/zwei.jpg");
+        loader.request(id.clone(), first.clone());
+        loader.request(id, second.clone());
+        let got = collect(&mut loader, 2);
+        assert_eq!(got.len(), 2);
+        let paths: HashSet<&PathBuf> = got.iter().map(|result| &result.path).collect();
+        assert!(paths.contains(&first) && paths.contains(&second));
+    }
+
+    #[test]
+    fn reset_deliveries_allows_request_again() {
+        let mut loader = ThumbLoader::new();
+        let id = PhotoId::from_literal("reset");
+        let path = PathBuf::from("C:/gibt-es-nicht/reset.jpg");
+        loader.request(id.clone(), path.clone());
+        assert_eq!(collect(&mut loader, 1).len(), 1);
+
+        loader.reset_deliveries();
+        loader.request(id.clone(), path);
+        let got = collect(&mut loader, 1);
+        assert_eq!(got.len(), 1, "nach Reset wird erneut ausgeliefert");
+        assert_eq!(got[0].id, id);
     }
 }

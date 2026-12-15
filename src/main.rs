@@ -336,9 +336,10 @@ impl eframe::App for App {
         }
         while let Some(result) = self.photos_ui.loader.try_recv() {
             match result.data {
-                Ok(data) => self
-                    .events
-                    .push_back(Event::ThumbnailReady(result.id, data)),
+                Ok(data) => {
+                    self.events
+                        .push_back(Event::ThumbnailReady(result.id, result.path, data));
+                }
                 Err(message) => self
                     .events
                     .push_back(Event::Error(format!("Thumbnail: {message}"))),

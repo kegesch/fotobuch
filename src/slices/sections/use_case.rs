@@ -21,9 +21,29 @@ pub fn next_id() -> SectionId {
     SectionId::new(format!("s{value}"))
 }
 
+/// Hebt den Sektions-ID-Zähler über alle im Buch vorhandenen `sN`-IDs, damit
+/// neue Sektionen nach dem Projektladen keine bestehenden überschreiben.
+fn reserve_book_ids(book: &crate::kernel::model::Book) {
+    for section in &book.sections {
+        let Some(number) = section
+            .id
+            .as_str()
+            .strip_prefix('s')
+            .and_then(|rest| rest.parse::<u64>().ok())
+        else {
+            continue;
+        };
+        NEXT_ID.fetch_max(number.saturating_add(1), Ordering::Relaxed);
+    }
+}
+
 /// Verarbeitet alle `sections`-Events.
 pub fn handle(event: &Event, state: &mut AppState, events: &mut VecDeque<Event>) -> bool {
     match event {
+        Event::BookLoaded(_) | Event::Undo | Event::Redo => {
+            reserve_book_ids(&state.book);
+            true
+        }
         Event::SectionAdd(name) => {
             let section = Section::new(next_id(), name.clone());
             state.book.sections.push(section);

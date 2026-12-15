@@ -11,7 +11,7 @@
 //! Bewusst kein Buch-Rendering: keine Schriften im Layout, kein Beschnitt,
 //! kein CMYK (PLAN.md Kapitel 4).
 
-use std::collections::HashMap;
+use std::{collections::HashMap, path::PathBuf};
 
 use eframe::egui::{self, Color32, Pos2, Rect as EguiRect, Stroke, Ui, Vec2};
 
@@ -34,8 +34,11 @@ pub use crate::kernel::layout::spread_indices;
 /// UI-Zustand des `preview`-Slices (eigener Texture-Cache, kein Slice-Import).
 #[derive(Default)]
 pub struct UiState {
-    textures: HashMap<PhotoId, egui::TextureHandle>,
-    pending: Vec<(PhotoId, ThumbData)>,
+    /// Texturen nach `(Foto-ID, Quellpfad)`: ein Projektwechsel oder eine
+    /// kollidierende ID aus der Ablage darf nie die Textur eines anderen Bilds
+    /// unter derselben ID weiterverwenden.
+    textures: HashMap<(PhotoId, PathBuf), egui::TextureHandle>,
+    pending: Vec<(PhotoId, PathBuf, ThumbData)>,
     crop_drag: Option<CropDrag>,
     frame_drag: Option<FrameDrag>,
 }
@@ -203,8 +206,8 @@ impl std::fmt::Debug for UiState {
 
 impl UiState {
     /// Nimmt ein fertiges Thumbnail entgegen (vom Event-Bus).
-    pub fn receive(&mut self, id: PhotoId, data: ThumbData) {
-        self.pending.push((id, data));
+    pub fn receive(&mut self, id: PhotoId, path: PathBuf, data: ThumbData) {
+        self.pending.push((id, path, data));
     }
 
     /// Anzahl noch nicht in Texturen umgewandelter Thumbnails.
@@ -214,7 +217,7 @@ impl UiState {
     }
 
     fn ingest(&mut self, ctx: &egui::Context) {
-        for (id, data) in self.pending.drain(..) {
+        for (id, path, data) in self.pending.drain(..) {
             let image = egui::ColorImage::from_rgba_unmultiplied(
                 [data.width as usize, data.height as usize],
                 &data.rgba,
@@ -224,8 +227,16 @@ impl UiState {
                 image,
                 egui::TextureOptions::LINEAR,
             );
-            self.textures.insert(id, texture);
+            self.textures.insert((id, path), texture);
         }
+    }
+
+    /// Verwirft alle Bild-Texturen und ausstehenden Thumbnails nach einem
+    /// Projekt-/Buchwechsel oder Undo. Der Loader liefert sie danach mit dem
+    /// dann gültigen `(ID, Pfad)`-Paar frisch nach.
+    fn clear_image_cache(&mut self) {
+        self.textures.clear();
+        self.pending.clear();
     }
 
     /// Aktualisiert den Live-Ausschnitt und gibt beim Loslassen genau ein
@@ -299,17 +310,19 @@ impl UiState {
 /// Verarbeitet `preview`-Events.
 pub fn handle(event: &Event, ui: &mut UiState) -> bool {
     match event {
-        Event::ThumbnailReady(id, data) => {
-            ui.receive(id.clone(), data.clone());
+        Event::ThumbnailReady(id, path, data) => {
+            ui.receive(id.clone(), path.clone(), data.clone());
             true
         }
-        Event::ProjectNew
-        | Event::ProjectOpen(_)
-        | Event::BookLoaded(_)
-        | Event::Undo
-        | Event::Redo => {
+        Event::ProjectOpen(_) => {
             ui.crop_drag = None;
             ui.frame_drag = None;
+            true
+        }
+        Event::ProjectNew | Event::BookLoaded(_) | Event::Undo | Event::Redo => {
+            ui.crop_drag = None;
+            ui.frame_drag = None;
+            ui.clear_image_cache();
             true
         }
         _ => false,
@@ -361,8 +374,9 @@ impl ImageOrientation {
 
 /// Vorschau-Metadaten eines Fotos. Einmal pro Spread aufgebaut, damit die
 /// Vorschau nicht für jeden Rahmen erneut durch alle Sektionen laufen muss.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct PhotoPreview {
+    path: PathBuf,
     orientation: ImageOrientation,
     source_aspect: f64,
     crop_center: CropCenter,
@@ -376,6 +390,7 @@ fn photo_previews(book: &Book) -> HashMap<PhotoId, PhotoPreview> {
             (
                 photo.id.clone(),
                 PhotoPreview {
+                    path: photo.path.clone(),
                     orientation: ImageOrientation::from_photo(photo),
                     source_aspect: photo.aspect_ratio(),
                     crop_center: photo.crop_center,
@@ -1041,7 +1056,10 @@ fn draw_page(
             continue;
         };
         let center = ui_state.shown_center(preview.crop_center, &area.photo_id);
-        if let Some(texture) = ui_state.textures.get(&area.photo_id) {
+        if let Some(texture) = ui_state
+            .textures
+            .get(&(area.photo_id.clone(), preview.path.clone()))
+        {
             // Kein Strecken: derselbe nicht-destruktive `<cutout>`-Viewport
             // wie im Export (SPEC-11/19), nur mit verschobenem Mittelpunkt.
             let uv = positioned_crop_uv(rect_mm, preview.source_aspect, center);
@@ -1128,7 +1146,10 @@ fn draw_band(
         return;
     };
     let center = ui_state.shown_center(preview.crop_center, &span.photo_id);
-    if let Some(texture) = ui_state.textures.get(&span.photo_id) {
+    if let Some(texture) = ui_state
+        .textures
+        .get(&(span.photo_id.clone(), preview.path.clone()))
+    {
         let uv = positioned_crop_uv(rect_mm, preview.source_aspect, center);
         let uv_rect = EguiRect::from_min_max(
             Pos2::new(as_f32(uv.x), as_f32(uv.y)),
@@ -1397,5 +1418,21 @@ mod tests {
         let portrait_page = spread_size(1000.0, 210.0 / 297.0);
         assert!((portrait_page.x - 1000.0).abs() < f32::EPSILON);
         assert!((portrait_page.y - 707.142_8).abs() < 0.001);
+    }
+
+    #[test]
+    fn clear_image_cache_drops_pending_thumbnails_with_paths() {
+        let mut ui = UiState::default();
+        let id = PhotoId::from_literal("p");
+        let path = std::path::PathBuf::from("a.jpg");
+        let data = ThumbData {
+            width: 1,
+            height: 1,
+            rgba: std::sync::Arc::new(vec![0; 4]),
+        };
+        ui.receive(id, path, data);
+        assert_eq!(ui.pending_count(), 1);
+        ui.clear_image_cache();
+        assert_eq!(ui.pending_count(), 0);
     }
 }

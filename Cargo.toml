@@ -8,6 +8,8 @@ edition = "2021"
 rust-version = "1.85.0"
 license = "MIT OR Apache-2.0"
 publish = false
+# Ohne das scheitert `cargo run` an der Wahl zwischen fotobuch/mcfx-check/probe.
+default-run = "fotobuch"
 description = "Sektionsbasierter Fotobuch-Generator mit dm/CEWE .mcfx-Export"
 
 [lints]
@@ -20,9 +22,13 @@ workspace = true
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
-# accesskit (Default) zieht auf Linux zbus_xml mit veraltetem quick-xml; wir sind
-# Windows-zielig und brauchen kein Screen-Reader-Backend -> gezielt abgeschaltet.
-eframe = { version = "0.31", default-features = false, features = ["default_fonts", "glow"] }
+# accesskit (Default) zieht auf Linux zbus_xml mit veraltetem quick-xml; wir
+# brauchen kein Screen-Reader-Backend -> gezielt abgeschaltet.
+# `wayland` + `x11` MUESSEN explizit an bleiben: sie aktivieren nicht nur winit,
+# sondern auch `glutin/wayland` bzw. `glutin/x11|glx`. Ohne sie baut der
+# GL-Backend-Surface auf Linux und der Start scheitert mit
+# NotSupported("provided native window is not supported").
+eframe = { version = "0.31", default-features = false, features = ["default_fonts", "glow", "wayland", "x11"] }
 # eframe deaktiviert winit-default-features; die Plattform-Backends (win32/x11/wayland)
 # muessen daher direkt aktiviert werden (Feature-Unifikation im Graphen).
 winit = "0.30"

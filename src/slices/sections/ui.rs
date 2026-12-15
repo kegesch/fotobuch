@@ -101,7 +101,7 @@ fn icon_button(ui: &mut Ui, id: Id, icon: SectionIcon, enabled: bool) -> Respons
     } else {
         Color32::from_gray(180)
     };
-    let stroke = Stroke::new(1.5, color);
+    let stroke = Stroke::new(1.5_f32, color);
     for segment in icon_segments(response.rect, icon) {
         ui.painter().line_segment(segment, stroke);
     }

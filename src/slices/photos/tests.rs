@@ -268,7 +268,10 @@ fn quick_insert_appends_to_end_of_last_section() {
         events.clear();
     }
 
-    assert!(state.book.sections[0].photos.is_empty());
+    assert!(
+        state.book.sections[0].photos.is_empty(),
+        "Sektion 0 darf nicht per quick_insert gefüllt werden"
+    );
     let paths: Vec<&std::path::Path> = state.book.sections[1]
         .photos
         .iter()

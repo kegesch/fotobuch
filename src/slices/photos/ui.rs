@@ -243,7 +243,7 @@ pub fn ui(ui: &mut Ui, state: &AppState, events: &mut VecDeque<Event>, ui_state:
                             ui.painter().rect_stroke(
                                 rect,
                                 4.0,
-                                egui::Stroke::new(2.0, Color32::from_rgb(90, 175, 255)),
+                                egui::Stroke::new(2.0_f32, Color32::from_rgb(90, 175, 255)),
                                 egui::StrokeKind::Inside,
                             );
                         }

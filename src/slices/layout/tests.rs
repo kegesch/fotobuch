@@ -1468,7 +1468,7 @@ fn book_with_span(pages: u16, normal_count: usize) -> Book {
 fn no_span_flag_keeps_plan_free_of_spans() {
     let book = fixture(Settings::default());
     let plan = solver::solve(&book);
-    assert!(plan.spans.is_empty());
+    assert!(plan.spans.is_empty(), "ohne span-Flag keine Spans im Plan");
 }
 
 #[test]

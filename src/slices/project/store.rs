@@ -244,7 +244,10 @@ mod tests {
         )
         .expect("Fixtures schreibbar");
         let loaded = load(&path).expect("Alte Datei ladbar");
-        assert!(loaded.sections.is_empty());
+        assert!(
+            loaded.sections.is_empty(),
+            "Alte Datei mit leerer Sektionsliste bleibt leer"
+        );
         fs::remove_dir_all(&dir).ok();
     }
 

@@ -507,7 +507,7 @@ pub fn draw_spread(
     painter.rect_stroke(
         spread_rect,
         3.0,
-        Stroke::new(1.5, Color32::from_gray(105)),
+        Stroke::new(1.5_f32, Color32::from_gray(105)),
         egui::StrokeKind::Middle,
     );
     let page_numbers = |index: Option<usize>| -> String {
@@ -851,7 +851,11 @@ fn collect_interaction(
             rect,
             0.0,
             Stroke::new(
-                if dragging || resizing { 3.0 } else { 2.0 },
+                if dragging || resizing {
+                    3.0_f32
+                } else {
+                    2.0_f32
+                },
                 if dragging || resizing {
                     Color32::from_rgb(255, 180, 40)
                 } else {
@@ -957,7 +961,7 @@ fn collect_frame_handles(
         ui.painter().rect_stroke(
             visual,
             1.0,
-            Stroke::new(1.5, color),
+            Stroke::new(1.5_f32, color),
             egui::StrokeKind::Outside,
         );
         response = response.on_hover_cursor(resize_cursor(handle));
@@ -1011,7 +1015,7 @@ fn draw_page(
     painter.rect_stroke(
         slot,
         0.0,
-        Stroke::new(1.0, Color32::from_gray(120)),
+        Stroke::new(1.0_f32, Color32::from_gray(120)),
         egui::StrokeKind::Middle,
     );
 
@@ -1083,11 +1087,11 @@ fn draw_swap_badge(painter: &egui::Painter, frame: EguiRect) {
     for (x, direction) in [(badge.min.x + inset, 1.0), (badge.max.x - inset, -1.0)] {
         painter.line_segment(
             [Pos2::new(x, y), Pos2::new(x + direction * tip, y - tip)],
-            Stroke::new(1.2, Color32::WHITE),
+            Stroke::new(1.2_f32, Color32::WHITE),
         );
         painter.line_segment(
             [Pos2::new(x, y), Pos2::new(x + direction * tip, y + tip)],
-            Stroke::new(1.2, Color32::WHITE),
+            Stroke::new(1.2_f32, Color32::WHITE),
         );
     }
 }
@@ -1150,7 +1154,7 @@ fn draw_orientation_badge(painter: &egui::Painter, frame: EguiRect, orientation:
     painter.rect_stroke(
         glyph,
         1.0,
-        Stroke::new(1.25, Color32::WHITE),
+        Stroke::new(1.25_f32, Color32::WHITE),
         egui::StrokeKind::Inside,
     );
 }
@@ -1179,7 +1183,7 @@ fn draw_blank(ui: &Ui, slot: EguiRect, label: &str) {
     painter.rect_stroke(
         slot,
         0.0,
-        Stroke::new(1.0, Color32::from_gray(160)),
+        Stroke::new(1.0_f32, Color32::from_gray(160)),
         egui::StrokeKind::Middle,
     );
     draw_blank_label(painter, slot, label);

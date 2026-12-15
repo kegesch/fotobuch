@@ -455,6 +455,9 @@ mod tests {
         );
         // Identische Punkte dominieren sich nicht gegenseitig.
         assert_eq!(pareto_front(&[(0.2, 0.2), (0.2, 0.2)]), vec![true, true]);
-        assert!(pareto_front(&[]).is_empty());
+        assert!(
+            pareto_front(&[]).is_empty(),
+            "leere Eingabe liefert leere Frontier"
+        );
     }
 }

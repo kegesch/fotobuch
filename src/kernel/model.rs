@@ -300,8 +300,8 @@ pub struct Photo {
     pub px: (u32, u32),
     pub exif_rot: u16,
     /// Relative Größe statt Gewicht (Beschluss 2026-12-14). Alte Projekte mit
-    /// `"PhotoSize": "…"` laden über den Serde-Alias `PhotoSize`.
-    #[serde(alias = "PhotoSize", default = "default_photo_size")]
+    /// `"weight": "…"` oder `"PhotoSize": "…"` laden über die Serde-Aliase.
+    #[serde(alias = "weight", alias = "PhotoSize", default = "default_photo_size")]
     pub size: PhotoSize,
     /// Optional: das Bild als **Streifen über die Falz** einer Doppelseite
     /// platzieren (M4). Das Frame geht über die Seitenmitte, die BLOB-Zeile
@@ -541,6 +541,21 @@ mod tests {
             let size: PhotoSize = serde_json::from_str(&json).expect("Alias lesbar");
             assert_eq!(size, new);
         }
+    }
+
+    #[test]
+    fn legacy_weight_field_loads_as_photo_size() {
+        let photo: Photo = serde_json::from_str(
+            r#"{"id":"p1","path":"a.jpg","px":[400,200],"exif_rot":0,"weight":"Large"}"#,
+        )
+        .expect("Altes Gewichts-Feld ladbar");
+        assert_eq!(photo.size, PhotoSize::Full);
+
+        let medium: Photo = serde_json::from_str(
+            r#"{"id":"p2","path":"b.jpg","px":[400,200],"exif_rot":0,"weight":"Medium"}"#,
+        )
+        .expect("Altes Gewichts-Feld ladbar");
+        assert_eq!(medium.size, PhotoSize::ThreeQuarter);
     }
 
     #[test]

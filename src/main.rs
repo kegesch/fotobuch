@@ -513,7 +513,7 @@ impl eframe::App for App {
         self.prune_selection();
 
         egui::TopBottomPanel::top("top").show(ctx, |ui| {
-            project::ui::ui(ui, &self.state, &mut self.events, &self.project_ui);
+            project::ui::ui(ui, &self.state, &mut self.events, &mut self.project_ui);
             ui.horizontal(|ui| {
                 ui.toggle_value(&mut self.show_auto, "Auto-Modus");
                 ui.toggle_value(&mut self.show_settings, "Einstellungen");

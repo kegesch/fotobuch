@@ -40,6 +40,7 @@ fn book_with_pages(dir: &Path, pages: u16) -> Book {
                 span: false,
                 crop_center: CropCenter::default(),
                 manual_frame: None,
+                immich: None,
             }
         })
         .collect();

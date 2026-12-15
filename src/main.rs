@@ -49,6 +49,14 @@ struct PendingAuto {
     remaining: HashMap<PathBuf, Option<bool>>,
 }
 
+/// Fehlende Immich-Bilder eines geladenen Projekts, die nachgeladen werden.
+struct PendingResolve {
+    /// Zielpfad → Fotos, deren `path` nach Erfolg umgezogen wird.
+    targets: HashMap<PathBuf, Vec<PhotoId>>,
+    /// `None` = noch offen, `Some(true)` = bereit, `Some(false)` = Fehler.
+    remaining: HashMap<PathBuf, Option<bool>>,
+}
+
 /// Die App: gemeinsamer State, Event-Queue und UI-Zustände der Slices.
 #[derive(Default)]
 struct App {
@@ -70,6 +78,8 @@ struct App {
     pending_adds: Vec<PendingAdd>,
     /// Auto-Läufe, die auf ihre nachgeladenen Immich-Finalbilder warten.
     pending_autos: Vec<PendingAuto>,
+    /// Beim Projekt-Öffnen fehlende Immich-Dateien, die nachgeladen werden.
+    pending_resolves: Vec<PendingResolve>,
 }
 
 impl App {
@@ -168,15 +178,60 @@ impl App {
     /// Führt die eigentliche Sektionsbildung nach abgeschlossenem Materializen aus.
     fn run_auto(&mut self, options: &AutoOptions, source: &[AutoSourcePhoto]) {
         let before = self.state.book.clone();
+        let immich_sources = photos::use_case::immich_sources(&self.photos_ui).clone();
         auto::use_case::create(
             options,
             source,
             &mut self.state,
             &mut self.events,
-            photos::use_case::photo_from_path,
+            move |path| {
+                photos::use_case::photo_from_path_with_immich(
+                    path,
+                    immich_sources.get(path).cloned(),
+                )
+            },
         );
         if self.state.book != before {
             self.project_ui.push_undo(&before);
+        }
+    }
+
+    /// Lädt fehlende Dateien von Immich-Fotos eines geladenen Projekts über
+    /// die lokale Immich-Konfiguration nach (z. B. Projekt von anderem PC).
+    fn start_immich_resolution(&mut self) {
+        let mut targets: HashMap<PathBuf, Vec<PhotoId>> = HashMap::new();
+        let mut assets = Vec::new();
+        for section in &self.state.book.sections {
+            for photo in &section.photos {
+                let Some(immich) = &photo.immich else {
+                    continue;
+                };
+                if photo.path.is_file() {
+                    continue;
+                }
+                let target = immich::use_case::resolved_asset_path(immich);
+                if !targets.contains_key(&target) {
+                    assets.push(immich.clone());
+                }
+                targets.entry(target).or_default().push(photo.id.clone());
+            }
+        }
+        if targets.is_empty() {
+            return;
+        }
+        match self.immich_ui.resolve_assets(&assets) {
+            Ok(awaited) => {
+                let remaining = awaited.iter().map(|path| (path.clone(), None)).collect();
+                let count: usize = targets.values().map(Vec::len).sum();
+                self.pending_resolves
+                    .push(PendingResolve { targets, remaining });
+                self.events.push_back(Event::Notify(format!(
+                    "{count} Immich-Bild(er) aus dem Projekt werden nachgeladen …"
+                )));
+            }
+            Err(message) => self.events.push_back(Event::Error(format!(
+                "Immich-Projektbilder können nicht nachgeladen werden: {message}"
+            ))),
         }
     }
 
@@ -189,6 +244,10 @@ impl App {
                     self.start_auto(options);
                     None
                 }
+                Event::BookLoaded(book) => {
+                    self.start_immich_resolution();
+                    Some(Event::BookLoaded(book))
+                }
                 other => Some(other),
             };
             let Some(event) = event else {
@@ -196,7 +255,10 @@ impl App {
             };
             let was_dirty = self.state.layout_dirty;
             let layout_ready = matches!(event, Event::LayoutReady(_));
-            let before = if matches!(event, Event::Undo | Event::Redo) {
+            let before = if matches!(
+                event,
+                Event::Undo | Event::Redo | Event::PhotoPathUpdated { .. }
+            ) {
                 None
             } else {
                 Some(self.state.book.clone())
@@ -299,20 +361,27 @@ impl eframe::App for App {
                     total,
                     failed,
                     capture_dates,
-                } => match photos::use_case::open_folder(&mut self.photos_ui, &self.state, &dir) {
-                    Ok(loaded) => {
-                        photos::use_case::set_capture_dates(&mut self.photos_ui, &capture_dates);
-                        let hint = if failed > 0 {
-                            format!(" ({failed} Vorschaubilder fehlgeschlagen)")
-                        } else {
-                            String::new()
-                        };
-                        self.events.push_back(Event::Notify(format!(
+                    immich_sources,
+                } => {
+                    photos::use_case::register_immich_sources(&mut self.photos_ui, immich_sources);
+                    match photos::use_case::open_folder(&mut self.photos_ui, &self.state, &dir) {
+                        Ok(loaded) => {
+                            photos::use_case::set_capture_dates(
+                                &mut self.photos_ui,
+                                &capture_dates,
+                            );
+                            let hint = if failed > 0 {
+                                format!(" ({failed} Vorschaubilder fehlgeschlagen)")
+                            } else {
+                                String::new()
+                            };
+                            self.events.push_back(Event::Notify(format!(
                             "{loaded} von {total} Vorschaubildern aus Immich-Album „{album_name}“ geladen{hint} · Originale werden beim Ablegen nachgeladen"
                         )));
+                        }
+                        Err(error) => self.events.push_back(Event::Error(error)),
                     }
-                    Err(error) => self.events.push_back(Event::Error(error)),
-                },
+                }
             }
         }
 
@@ -338,6 +407,25 @@ impl eframe::App for App {
                 }
             }
             for pending in &mut self.pending_autos {
+                if let Some(slot) = pending.remaining.get_mut(&path) {
+                    *slot = Some(success);
+                }
+            }
+            if success {
+                let mut resolved_ids = Vec::new();
+                for pending in &self.pending_resolves {
+                    if let Some(ids) = pending.targets.get(&path) {
+                        resolved_ids.extend(ids.iter().cloned());
+                    }
+                }
+                for photo_id in resolved_ids {
+                    self.events.push_back(Event::PhotoPathUpdated {
+                        photo_id,
+                        path: path.clone(),
+                    });
+                }
+            }
+            for pending in &mut self.pending_resolves {
                 if let Some(slot) = pending.remaining.get_mut(&path) {
                     *slot = Some(success);
                 }
@@ -390,6 +478,33 @@ impl eframe::App for App {
         for (index, options, source) in finished_autos.into_iter().rev() {
             self.pending_autos.remove(index);
             self.run_auto(&options, &source);
+        }
+
+        let mut finished_resolves = Vec::new();
+        for (index, pending) in self.pending_resolves.iter().enumerate() {
+            if pending.remaining.values().all(Option::is_some) {
+                let resolved_photos: usize = pending
+                    .targets
+                    .iter()
+                    .filter(|(path, _)| {
+                        pending
+                            .remaining
+                            .get(*path)
+                            .and_then(|slot| *slot)
+                            .unwrap_or(false)
+                    })
+                    .map(|(_, ids)| ids.len())
+                    .sum();
+                finished_resolves.push((index, resolved_photos));
+            }
+        }
+        for (index, resolved_photos) in finished_resolves.into_iter().rev() {
+            self.pending_resolves.remove(index);
+            if resolved_photos > 0 {
+                self.events.push_back(Event::Notify(format!(
+                    "{resolved_photos} Immich-Bild(er) aus dem Projekt nachgeladen"
+                )));
+            }
         }
 
         self.drain_events();
@@ -500,7 +615,11 @@ impl eframe::App for App {
         // eframe geht ohne explizite Anforderung in den Wartezustand; ein
         // Hintergrundauftrag des Immich-Slices würde sonst sein Ergebnis nie
         // abholen (endloses Spinner). Solange ein Auftrag läuft: repainten.
-        if self.immich_ui.is_busy() || self.hint_state.is_busy() || !self.pending_autos.is_empty() {
+        if self.immich_ui.is_busy()
+            || self.hint_state.is_busy()
+            || !self.pending_autos.is_empty()
+            || !self.pending_resolves.is_empty()
+        {
             ctx.request_repaint();
         }
     }

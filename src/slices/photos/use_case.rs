@@ -17,7 +17,7 @@ use std::{
 
 use crate::kernel::{
     events::{AutoSourcePhoto, Event, ThumbData},
-    model::{CropCenter, Photo, PhotoId},
+    model::{CropCenter, ImmichRef, Photo, PhotoId},
     state::AppState,
 };
 
@@ -46,7 +46,8 @@ pub fn handle(
                     if section.photos.iter().any(|photo| photo.path == *path) {
                         continue;
                     }
-                    match photo_from_path(path) {
+                    let immich = ui.immich_sources.get(path).cloned();
+                    match photo_from_path_with_immich(path, immich) {
                         Ok(photo) => {
                             section.photos.push(photo);
                             added += 1;
@@ -66,6 +67,27 @@ pub fn handle(
                 events.push_back(Event::PhotosLoaded(section_id.clone()));
                 events.push_back(Event::RequestLayout);
                 events.push_back(Event::Notify(format!("{added} Foto(s) hinzugefügt")));
+            }
+            true
+        }
+        Event::PhotoPathUpdated { photo_id, path } => {
+            let mut changed = false;
+            for section in &mut state.book.sections {
+                for photo in &mut section.photos {
+                    if &photo.id == photo_id && photo.path.as_path() != path.as_path() {
+                        let old = photo.path.clone();
+                        photo.path.clone_from(path);
+                        for entry in &mut ui.library {
+                            if entry.path == old {
+                                entry.path.clone_from(path);
+                            }
+                        }
+                        changed = true;
+                    }
+                }
+            }
+            if changed {
+                state.touch();
             }
             true
         }
@@ -159,11 +181,20 @@ pub fn quick_insert_into_last_section(
 /// Standardwerte identisch bleiben. Bei Immich muss die Datei vorher
 /// materialisiert worden sein.
 pub fn photo_from_path(path: &Path) -> Result<Photo, String> {
+    photo_from_path_with_immich(path, None)
+}
+
+/// Wie `photo_from_path`, übernimmt aber optional die Immich-Herkunft.
+pub fn photo_from_path_with_immich(
+    path: &Path,
+    immich: Option<ImmichRef>,
+) -> Result<Photo, String> {
     let (width, height) = image_dimensions(path)?;
     let exif_rot = super::exif::orientation_from_path(path).unwrap_or(0);
     Ok(Photo {
         id: next_id(),
         path: path.to_path_buf(),
+        immich,
         px: (width, height),
         exif_rot,
         size: crate::kernel::model::PhotoSize::ThreeQuarter,
@@ -173,6 +204,20 @@ pub fn photo_from_path(path: &Path) -> Result<Photo, String> {
     })
 }
 
+/// Merkt sich die Immich-Referenzen der zuletzt geöffneten Album-Quelle.
+pub fn register_immich_sources<S: BuildHasher>(
+    ui: &mut UiState,
+    sources: HashMap<PathBuf, ImmichRef, S>,
+) {
+    ui.immich_sources.extend(sources);
+}
+
+/// Immich-Referenzen der zuletzt geöffnete(n) Quelle (für den Auto-Modus).
+#[must_use]
+pub const fn immich_sources(ui: &UiState) -> &HashMap<PathBuf, ImmichRef> {
+    &ui.immich_sources
+}
+
 /// Ergänzt die Ablage um alle Pfade, die im Buch bereits einer Sektion
 /// zugeordnet sind. Idempotent (Pfad-Dedupe), wird jeden Frame aufgerufen.
 pub fn sync_used(ui: &mut UiState, state: &AppState) {
@@ -180,7 +225,15 @@ pub fn sync_used(ui: &mut UiState, state: &AppState) {
         .book
         .sections
         .iter()
-        .flat_map(|section| section.photos.iter().map(|photo| photo.path.clone()))
+        .flat_map(|section| {
+            section
+                .photos
+                .iter()
+                // Noch nicht nachgeladene Immich-Bilder erscheinen erst in der
+                // Ablage, wenn ihre lokale Datei bereitsteht (kein Fehler-Thumb).
+                .filter(|photo| photo.immich.is_none() || photo.path.is_file())
+                .map(|photo| photo.path.clone())
+        })
         .collect();
     add_paths(ui, &used, false);
 }
@@ -290,6 +343,9 @@ fn image_dimensions(path: &std::path::Path) -> Result<(u32, u32), String> {
 pub fn request_thumbnails(state: &AppState, ui: &mut UiState) {
     for section in &state.book.sections {
         for photo in &section.photos {
+            if photo.immich.is_some() && !photo.path.is_file() {
+                continue;
+            }
             ui.loader.request(photo.id.clone(), photo.path.clone());
         }
     }

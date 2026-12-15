@@ -49,6 +49,7 @@ fn photo(id: &str, w: u32, h: u32, size: PhotoSize) -> Photo {
         span: false,
         crop_center: CropCenter::default(),
         manual_frame: None,
+        immich: None,
     }
 }
 

@@ -23,6 +23,8 @@ use std::{
     thread,
 };
 
+use crate::kernel::model::ImmichRef;
+
 use super::{
     client::{self, Album, Asset, PreviewSize},
     store::{self, ImmichConfig},
@@ -51,8 +53,22 @@ pub struct CatalogEntry {
     /// true ⇒ `/original` nachladen. false ⇒ HEIC/RAW/AVIF: Immichs großes
     /// Preview-JPEG ist bereits das server-seitig konvertierte Finalbild.
     pub needs_original: bool,
+    /// Endung der Cache-Datei (für die persistente Immich-Referenz).
+    pub extension: String,
     /// Lokaler Aufnahmetag (`YYYY-MM-DD`) für den Auto-Modus.
     pub captured_on: Option<String>,
+}
+
+impl CatalogEntry {
+    /// Persistente Referenz auf das Asset (ohne lokalen Pfad oder Zugangsdaten).
+    #[must_use]
+    pub fn immich_ref(&self) -> ImmichRef {
+        ImmichRef {
+            asset_id: self.asset_id.clone(),
+            needs_original: self.needs_original,
+            extension: self.extension.clone(),
+        }
+    }
 }
 
 /// Vorschaubilder eines Albums liegen bereit.
@@ -112,6 +128,8 @@ pub enum Outcome {
         failed: usize,
         /// Pfad → lokaler Aufnahmetag für die Auto-Gruppierung.
         capture_dates: HashMap<PathBuf, Option<String>>,
+        /// Pfad → persistente Immich-Referenz für `Photo.immich`.
+        immich_sources: HashMap<PathBuf, ImmichRef>,
     },
 }
 
@@ -268,6 +286,7 @@ pub(crate) fn load_previews_into(
             path: path.clone(),
             asset_id: asset.id.clone(),
             needs_original: client::needs_original(asset),
+            extension: client::cache_extension(asset).to_owned(),
             captured_on: asset.captured_on.clone(),
         });
         jobs.push_back((asset.id.clone(), path));
@@ -502,13 +521,19 @@ fn materialize_one(config: &ImmichConfig, entry: &CatalogEntry) -> MaterializeRe
     // fehlschlagender Download darf die Vorschau nie zerstören.
     let temp = entry.path.with_extension("part");
     let _ = fs::remove_file(&temp);
-    let fetched = if entry.needs_original {
-        client::download_original(config, &entry.asset_id, &temp)
-    } else {
-        client::download_preview(config, &entry.asset_id, PreviewSize::Full, &temp)
-    };
-    let outcome =
-        fetched.and_then(|()| fs::rename(&temp, &entry.path).map_err(client::ClientError::from));
+    let outcome = entry
+        .path
+        .parent()
+        .map_or(Ok(()), fs::create_dir_all)
+        .map_err(client::ClientError::from)
+        .and_then(|()| {
+            if entry.needs_original {
+                client::download_original(config, &entry.asset_id, &temp)
+            } else {
+                client::download_preview(config, &entry.asset_id, PreviewSize::Full, &temp)
+            }
+        })
+        .and_then(|()| fs::rename(&temp, &entry.path).map_err(client::ClientError::from));
     match outcome {
         Ok(()) => MaterializeResult::Ready {
             path: entry.path.clone(),
@@ -531,6 +556,32 @@ pub fn prepare_config(raw: &ImmichConfig) -> Result<ImmichConfig, String> {
         return Err("API-Key fehlt".to_owned());
     }
     Ok(ImmichConfig { base_url, api_key })
+}
+
+/// Zielpfad eines Projekt-Assets auf dem aktuellen Rechner.
+///
+/// Deterministisch aus Asset-ID und Endung, unabhängig vom Album-Snapshot
+/// des ursprünglichen Rechners. Nur bekannte Bildendungen werden verwendet,
+/// damit eine präparierte Projektdatei keinen Ausbruch aus dem Cache bauen kann.
+#[must_use]
+pub fn resolved_asset_path(immich: &ImmichRef) -> PathBuf {
+    resolved_asset_path_in(&store::cache_root(), immich)
+}
+
+/// Wie `resolved_asset_path`, aber mit injizierbarem Cache-Root (Test).
+#[must_use]
+pub fn resolved_asset_path_in(root: &Path, immich: &ImmichRef) -> PathBuf {
+    let extension = match immich.extension.trim().to_ascii_lowercase().as_str() {
+        "png" => "png",
+        "webp" => "webp",
+        "gif" => "gif",
+        "bmp" => "bmp",
+        "tif" | "tiff" => "tiff",
+        // jpg/jpeg und unbekannte Endungen fallen sicher auf jpg zurück.
+        _ => "jpg",
+    };
+    root.join("assets")
+        .join(format!("{}.{}", safe_dir_name(&immich.asset_id), extension))
 }
 
 /// Pfadsegment ohne Separier- oder Steuerzeichen.

@@ -365,6 +365,7 @@ mod tests {
                 span: false,
                 crop_center: CropCenter::default(),
                 manual_frame: None,
+                immich: None,
             }],
         });
         book

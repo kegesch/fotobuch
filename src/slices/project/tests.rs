@@ -31,6 +31,7 @@ fn save_event_marks_project_clean_and_emits_feedback() {
             span: false,
             crop_center: CropCenter::default(),
             manual_frame: None,
+            immich: None,
         }],
     });
     state.dirty = true;

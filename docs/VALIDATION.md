@@ -413,6 +413,30 @@ Badge-Aussehen ist L4. Geprüft in `slices/layout/suggest.rs`,
     markiert das Buch dirty. Genau ein Undo-Schritt stellt die alte Seitenzahl
     wieder her.
 
+### L1.26 — Immich-Herkunft im Projekt (Beschluss 2026-12-15)
+
+Portable Projekte mit Immich-Bildern; geprüft in
+`slices/project/store.rs`, `slices/photos/tests.rs` und
+`slices/immich/tests.rs` (HTTP nur gegen lokalen Mock, nie echte Instanz).
+
+46. **Persistenz:** `Photo.immich` speichert `asset_id`, `needs_original` und
+    `extension`, serialisiert aber `None` nicht. Alte `*.foto.json` laden mit
+    `None`; Basis-URL und API-Key tauchen nie im Projekt-JSON auf.
+47. **Nachladen auf anderem Rechner:** Beim `BookLoaded` prüft `main.rs`, ob
+    ein Immich-Foto lokal fehlt, und lädt es über die lokale `immich.json` in
+    `immich/assets/<asset-id>.<endung>` (atomar, Parent-Verzeichnis wird
+    angelegt). Vorhandene Dateien bleiben unberührt; `/original` vs.
+    Preview-JPEG folgt der gespeicherten Referenz.
+48. **Pfad-Sicherheit und UI:** Asset-ID und Endung werden für den Cache-Pfad
+    bereinigt (nur bekannte Bildendungen, kein `..`-Ausbruch). Während des
+    Nachladens werden keine Fehler-Thumbnails für fehlende Immich-Pfade
+    angefordert. Erfolgreiche Downloads aktualisieren `Photo.path` und
+    Ablage-Eintrag, markieren das Buch dirty und erzeugen keinen Undo-Schritt;
+    Fehler erscheinen in der Statuszeile.
+49. **Neue Bilder:** Beim manuellen Ablegen, Schnelleinfügen und Auto-Modus
+    erhalten Bilder der geöffneten Immich-Quelle ihre Referenz, damit ein
+    späteres Speichern sie portabel macht.
+
 ## L2 — `.mcfx`-Export
 
 ### `cargo test --test export_roundtrip`

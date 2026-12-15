@@ -22,9 +22,10 @@ nur `.mcfx`, egui, neue App (MIT/Apache-2.0).
 **Zusätzliche Bildquelle (Beschluss 2026-12-07, ausdrückliche Nutzer-Freigabe):** Neben
 „Ordner öffnen…" kann ein Album aus einer selbst gehosteten **Immich**-Instanz per REST
 (`x-api-key`) geöffnet werden. **`main.rs` übergibt das Cache-Verzeichnis an
-`photos::use_case::open_folder`.** Damit bleiben `kernel::model::Photo`, `*.foto.json`,
-EXIF, Thumbnails, Drag & Drop und der `.mcfx`-BLOB-Export **unverändert** (kein neues
-Layout-Modell, keine Bilddaten im Projekt-JSON). Zugangsdaten liegen in einer eigenen
+`photos::use_case::open_folder`.** Damit bleiben Layout-Modell, EXIF, Thumbnails,
+Drag & Drop und der `.mcfx`-BLOB-Export **unverändert** (kein neues Layout-Modell,
+keine Bilddaten im Projekt-JSON); `Photo.immich` kam am 2026-12-15 als optionale
+Herkunftsreferenz hinzu. Zugangsdaten liegen in einer eigenen
 Config-Datei, **nie** im Buchprojekt. Es wird nur die dokumentierte REST-API benutzt —
 **kein** Immich-Code und keine Immich-Dependency (AGPL-3.0, siehe §8).
 
@@ -75,6 +76,18 @@ optionalen Backup-Zeile `data.mcf~` (SPEC-24). Der Export rekonstruiert die
 `.mcfx` daraus und benötigt die Originaldatei nicht mehr; der Vorlagenpfad ist
 nur ein Herkunftsmarker. „Vorlage entfernen“ behält die Seitenmaße und schaltet
 sie wieder manuell. Alte Projekte ohne `embedded_template` laden weiterhin.
+
+**Immich-Herkunft im Projekt (Beschluss 2026-12-15, ausdrückliche
+Nutzer-Freigabe):** `Photo.immich: Option<ImmichRef>` speichert für Bilder aus
+Immich die stabile Asset-ID, ob `/original` oder das konvertierte Preview-JPEG
+geladen wird, und die Cache-Endung — **nie** Basis-URL oder API-Key (die bleiben
+in der lokalen `immich.json`). Alte `*.foto.json` laden mit `None` und bleiben
+ohne das Feld kompakt. Beim Öffnen eines Projekts auf einem anderen Rechner
+lädt `main.rs` fehlende Immich-Dateien über die dort konfigurierte Instanz in
+einen deterministischen Cache-Pfad (`immich/assets/<asset-id>.<ext>`) nach und
+zieht `Photo.path` per `Event::PhotoPathUpdated` nach (kein Undo-Schritt, aber
+dirty). Vorhandene lokale Dateien werden nie angefasst. Details:
+`docs/VALIDATION.md` L1.26.
 
 **Relative Größen + Seiten-Hinweis (Beschluss 2026-12-14, ausdrückliche
 Nutzer-Freigabe):** `PhotoSize` ersetzt `Weight`; `Full` ist eine harte

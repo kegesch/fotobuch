@@ -25,6 +25,7 @@ fn sample() -> AppState {
             span: false,
             crop_center: CropCenter::default(),
             manual_frame: None,
+            immich: None,
         }],
     };
     state.book.sections.push(section);

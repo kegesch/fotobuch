@@ -6,7 +6,7 @@ use std::{
 use crate::{
     kernel::{
         events::Event,
-        model::{CropCenter, Section, SectionId},
+        model::{CropCenter, ImmichRef, PhotoId, Section, SectionId},
         state::AppState,
     },
     slices::photos::use_case,
@@ -57,6 +57,7 @@ fn sync_used_adds_used_paths_only_once() {
             span: false,
             crop_center: CropCenter::default(),
             manual_frame: None,
+            immich: None,
         });
     let mut ui = UiState::default();
     use_case::sync_used(&mut ui, &state);
@@ -108,6 +109,7 @@ fn reorder_photos() {
             span: false,
             crop_center: CropCenter::default(),
             manual_frame: None,
+            immich: None,
         },
         crate::kernel::model::Photo {
             id: crate::kernel::model::PhotoId::from_literal("b"),
@@ -118,6 +120,7 @@ fn reorder_photos() {
             span: false,
             crop_center: CropCenter::default(),
             manual_frame: None,
+            immich: None,
         },
     ];
     let mut events = VecDeque::new();
@@ -149,6 +152,7 @@ fn photo_swap_applies_one_change_and_requests_layout() {
         span: false,
         crop_center: CropCenter::default(),
         manual_frame: None,
+        immich: None,
     };
     state.book.sections[0].photos = vec![make("a"), make("b"), make("c")];
     let mut events = VecDeque::new();
@@ -252,6 +256,7 @@ fn quick_insert_appends_to_end_of_last_section() {
             span: false,
             crop_center: CropCenter::default(),
             manual_frame: None,
+            immich: None,
         }],
     });
 
@@ -290,6 +295,79 @@ fn quick_insert_appends_to_end_of_last_section() {
 }
 
 #[test]
+fn adding_a_registered_immich_photo_keeps_its_source_reference() {
+    let dir = std::env::temp_dir().join(format!("fotobuch-immich-photo-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("Temp-Verzeichnis anlegbar");
+    let path = dir.join("bild.png");
+    write_test_png(&path);
+
+    let reference = ImmichRef {
+        asset_id: "asset-1".to_owned(),
+        needs_original: true,
+        extension: "png".to_owned(),
+    };
+    let mut ui = UiState::default();
+    use_case::register_immich_sources(&mut ui, HashMap::from([(path.clone(), reference.clone())]));
+    let mut state = state_with_section();
+    let mut events = VecDeque::new();
+    use_case::handle(
+        &Event::PhotosAdd(SectionId::from_literal("s1"), vec![path]),
+        &mut state,
+        &mut events,
+        &mut ui,
+    );
+    assert_eq!(state.book.sections[0].photos.len(), 1);
+    assert_eq!(state.book.sections[0].photos[0].immich, Some(reference));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn path_update_moves_photo_and_library_entry() {
+    let old = PathBuf::from("C:/alter-pc/immich/assets/asset-1.jpg");
+    let new = PathBuf::from("/cache/immich/assets/asset-1.jpg");
+    let mut state = state_with_section();
+    state.book.sections[0]
+        .photos
+        .push(crate::kernel::model::Photo {
+            id: PhotoId::from_literal("p1"),
+            path: old.clone(),
+            immich: Some(ImmichRef {
+                asset_id: "asset-1".to_owned(),
+                needs_original: true,
+                extension: "jpg".to_owned(),
+            }),
+            px: (10, 10),
+            exif_rot: 0,
+            size: crate::kernel::model::PhotoSize::ThreeQuarter,
+            span: false,
+            crop_center: CropCenter::default(),
+            manual_frame: None,
+        });
+    let mut ui = UiState::default();
+    ui.library.push(super::ui::LibraryEntry {
+        id: PhotoId::from_literal("lib1"),
+        path: old,
+        captured_on: None,
+        capture_date_loaded: true,
+        in_source: true,
+    });
+    let mut events = VecDeque::new();
+    state.dirty = false;
+    use_case::handle(
+        &Event::PhotoPathUpdated {
+            photo_id: PhotoId::from_literal("p1"),
+            path: new.clone(),
+        },
+        &mut state,
+        &mut events,
+        &mut ui,
+    );
+    assert_eq!(state.book.sections[0].photos[0].path, new);
+    assert_eq!(ui.library[0].path, new);
+    assert!(state.dirty);
+}
+
+#[test]
 fn quick_insert_without_section_reports_error() {
     let state = AppState::default();
     let mut events = VecDeque::new();
@@ -313,6 +391,7 @@ fn quick_insert_notifies_when_photo_already_in_last_section() {
             span: false,
             crop_center: CropCenter::default(),
             manual_frame: None,
+            immich: None,
         });
 
     let mut events = VecDeque::new();
@@ -336,6 +415,7 @@ fn quick_insert_allows_photo_used_only_in_earlier_section() {
             span: false,
             crop_center: CropCenter::default(),
             manual_frame: None,
+            immich: None,
         });
     state.book.sections.push(Section {
         id: SectionId::from_literal("s2"),

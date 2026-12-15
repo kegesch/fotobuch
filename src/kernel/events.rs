@@ -98,6 +98,9 @@ pub enum Event {
     PhotosLoaded(SectionId),
     /// Foto entfernen.
     PhotoRemove(SectionId, PhotoId),
+    /// Lokalen Dateipfad eines Fotos austauschen (z. B. nach dem Nachladen
+    /// eines Immich-Bildes auf einem anderen Rechner).
+    PhotoPathUpdated { photo_id: PhotoId, path: PathBuf },
     /// Foto innerhalb einer Sektion verschieben.
     PhotoMove {
         section_id: SectionId,

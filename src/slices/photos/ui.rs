@@ -25,7 +25,7 @@ use eframe::egui::{self, Color32, Id, Pos2, Rect, Ui, Vec2};
 
 use crate::kernel::{
     events::{Event, ThumbData},
-    model::PhotoId,
+    model::{ImmichRef, PhotoId},
     state::AppState,
 };
 
@@ -76,6 +76,10 @@ pub struct UiState {
     pub incoming: Vec<(PhotoId, ThumbData)>,
     pub textures: HashMap<PhotoId, egui::TextureHandle>,
     pub library: Vec<LibraryEntry>,
+    /// Pfad in der Ablage → persistente Immich-Referenz der zuletzt geöffneten
+    /// Immich-Quelle. Bleibt auch nach dem Materialisieren erhalten, damit
+    /// neue `Photo`s ihre Herkunft ins `*.foto.json` schreiben können.
+    pub immich_sources: HashMap<PathBuf, ImmichRef>,
     /// Kachelgröße in px; bleibt bewusst transient und wird nicht persistiert.
     pub cell_size: f32,
     hover: Option<HoverPreview>,
@@ -88,6 +92,7 @@ impl Default for UiState {
             incoming: Vec::new(),
             textures: HashMap::new(),
             library: Vec::new(),
+            immich_sources: HashMap::new(),
             cell_size: DEFAULT_CELL,
             hover: None,
         }

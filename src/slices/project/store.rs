@@ -42,8 +42,8 @@ pub fn load(path: &Path) -> Result<Book, ProjectError> {
 mod tests {
     use super::*;
     use crate::kernel::model::{
-        CropCenter, EmbeddedTemplate, EmbeddedTemplateFile, Photo, PhotoId, PhotoSize, Section,
-        SectionId,
+        CropCenter, EmbeddedTemplate, EmbeddedTemplateFile, ImmichRef, Photo, PhotoId, PhotoSize,
+        Section, SectionId,
     };
 
     fn sample_book() -> Book {
@@ -62,6 +62,7 @@ mod tests {
                 span: false,
                 crop_center: CropCenter::default(),
                 manual_frame: None,
+                immich: None,
             }],
         });
         book
@@ -76,6 +77,44 @@ mod tests {
         save(&book, &path).expect("Speichern funktioniert");
         let loaded = load(&path).expect("Laden funktioniert");
         assert_eq!(loaded, book);
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn roundtrip_preserves_immich_reference_without_credentials() {
+        let dir = std::env::temp_dir().join(format!("fotobuch-immich-ref-{}", std::process::id()));
+        fs::create_dir_all(&dir).expect("Temp-Verzeichnis anlegbar");
+        let path = dir.join("immich.foto.json");
+        let mut book = sample_book();
+        book.sections[0].photos[0].immich = Some(ImmichRef {
+            asset_id: "0b5f1e00-1111-2222-3333-444455556666".to_owned(),
+            needs_original: true,
+            extension: "jpg".to_owned(),
+        });
+        save(&book, &path).expect("Speichern funktioniert");
+        let loaded = load(&path).expect("Laden funktioniert");
+        assert_eq!(loaded, book);
+        let json = fs::read_to_string(&path).expect("JSON lesbar");
+        assert!(json.contains("0b5f1e00-1111-2222-3333-444455556666"));
+        assert!(!json.contains("api_key"));
+        assert!(!json.contains("base_url"));
+        fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn photos_without_immich_source_stay_compact() {
+        let dir = std::env::temp_dir().join(format!("fotobuch-no-immich-{}", std::process::id()));
+        fs::create_dir_all(&dir).expect("Temp-Verzeichnis anlegbar");
+        let path = dir.join("lokal.foto.json");
+        let book = sample_book();
+        save(&book, &path).expect("Speichern funktioniert");
+        let json = fs::read_to_string(&path).expect("JSON lesbar");
+        assert!(
+            !json.contains("immich"),
+            "lokale Bilder bleiben unverändert"
+        );
+        let loaded = load(&path).expect("Laden funktioniert");
+        assert!(loaded.sections[0].photos[0].immich.is_none());
         fs::remove_dir_all(&dir).ok();
     }
 

@@ -5,11 +5,13 @@
 //! (AGENTS.md §3: keine direkten Imports zwischen Slices).
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     path::{Path, PathBuf},
 };
 
 use eframe::egui::{self, Ui};
+
+use crate::kernel::model::ImmichRef;
 
 use super::{
     client::Album,
@@ -108,6 +110,33 @@ impl UiState {
         self.catalog.remove(path);
     }
 
+    /// Stößt das Nachladen fehlender Projekt-Assets aus der aktuell
+    /// konfigurierten Immich-Instanz an. Liefert die Zielpfade, auf deren
+    /// Fertigstellung die Composition Root warten muss.
+    pub fn resolve_assets(&mut self, assets: &[ImmichRef]) -> Result<Vec<PathBuf>, String> {
+        if assets.is_empty() {
+            return Ok(Vec::new());
+        }
+        let config = super::use_case::prepare_config(&self.config)?;
+        let root = store::cache_root();
+        let mut seen = HashSet::new();
+        let mut entries = Vec::new();
+        for immich in assets {
+            let path = super::use_case::resolved_asset_path_in(&root, immich);
+            if !seen.insert(path.clone()) {
+                continue;
+            }
+            entries.push(CatalogEntry {
+                path,
+                asset_id: immich.asset_id.clone(),
+                needs_original: immich.needs_original,
+                extension: immich.extension.clone(),
+                captured_on: None,
+            });
+        }
+        Ok(self.materializer.request(&config, entries))
+    }
+
     /// Gibt alle fertigen Nachlade-Ergebnisse zurück (non-blocking).
     pub fn poll_materialized(&mut self) -> Vec<MaterializeResult> {
         let mut results = Vec::new();
@@ -157,6 +186,11 @@ impl UiState {
                         .iter()
                         .map(|entry| (entry.path.clone(), entry.captured_on.clone()))
                         .collect();
+                    let immich_sources = preview
+                        .catalog
+                        .iter()
+                        .map(|entry| (entry.path.clone(), entry.immich_ref()))
+                        .collect();
                     self.catalog = preview
                         .catalog
                         .iter()
@@ -175,6 +209,7 @@ impl UiState {
                         total: preview.total,
                         failed: preview.failed,
                         capture_dates,
+                        immich_sources,
                     });
                 }
                 WorkResult::Progress { done, total } => {

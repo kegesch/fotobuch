@@ -271,11 +271,32 @@ pub struct ManualFrame {
     pub rect_mm: Rect,
 }
 
-/// Ein Foto: Pfad, native Pixelmaße, EXIF-Rotation, Gewicht und Crop-Mittelpunkt.
+/// Herkunft eines Bildes aus einer Immich-Instanz.
+///
+/// Gespeichert wird nur die stabile Asset-ID samt Downloadart und Endung;
+/// Basis-URL und API-Key bleiben bewusst in der lokalen Konfiguration
+/// (`immich/store.rs`) und gelangen nie ins `*.foto.json`. Auf einem anderen
+/// Rechner lädt die App fehlende Dateien über diese Referenz aus der dort
+/// konfigurierten Immich-Instanz nach.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+pub struct ImmichRef {
+    /// Immich-Asset-ID (UUID).
+    pub asset_id: String,
+    /// true ⇒ `/api/assets/{id}/original`; false ⇒ großes Preview-JPEG
+    /// (HEIC/RAW/AVIF werden serverseitig nach JPEG konvertiert).
+    pub needs_original: bool,
+    /// Endung der lokalen Cache-Datei (`jpg`, `png`, …).
+    pub extension: String,
+}
+
+/// Ein Foto: Pfad, native Pixelmaße, EXIF-Rotation, Größe und Crop-Mittelpunkt.
 #[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 pub struct Photo {
     pub id: PhotoId,
     pub path: PathBuf,
+    /// Optionaler Immich-Ursprung; alte Projekte laden mit `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub immich: Option<ImmichRef>,
     pub px: (u32, u32),
     pub exif_rot: u16,
     /// Relative Größe statt Gewicht (Beschluss 2026-12-14). Alte Projekte mit
@@ -533,6 +554,7 @@ mod tests {
             span: false,
             crop_center: CropCenter::default(),
             manual_frame: None,
+            immich: None,
         };
         assert!((photo.aspect_ratio() - 0.5).abs() < f64::EPSILON);
 

@@ -624,6 +624,7 @@ fn test_entry(dir: &std::path::Path, needs_original: bool) -> use_case::CatalogE
         path: dir.join("00000-asset-1.jpg"),
         asset_id: "asset-1".to_owned(),
         needs_original,
+        extension: "jpg".to_owned(),
         captured_on: None,
     }
 }
@@ -783,6 +784,73 @@ fn load_previews_never_overwrites_an_existing_final_file() {
     assert_eq!(
         fs::read(&path).expect("Bytes lesen"),
         b"FULL-ORIGINAL".to_vec()
+    );
+}
+
+#[test]
+fn resolved_project_asset_path_is_deterministic_and_sanitized() {
+    let root = std::path::Path::new("/cache/immich");
+    let reference = crate::kernel::model::ImmichRef {
+        asset_id: "asset-1".to_owned(),
+        needs_original: true,
+        extension: "JPEG".to_owned(),
+    };
+    assert_eq!(
+        use_case::resolved_asset_path_in(root, &reference),
+        root.join("assets").join("asset-1.jpg")
+    );
+
+    let evil = crate::kernel::model::ImmichRef {
+        asset_id: "../../fremd".to_owned(),
+        needs_original: true,
+        extension: "../secret".to_owned(),
+    };
+    let path = use_case::resolved_asset_path_in(root, &evil);
+    assert!(path.starts_with(root.join("assets")));
+    assert_eq!(
+        path.extension().and_then(|ext| ext.to_str()),
+        Some("jpg"),
+        "unbekannte Endung fällt sicher auf jpg zurück"
+    );
+    assert!(path
+        .components()
+        .all(|component| !matches!(component, std::path::Component::ParentDir)));
+}
+
+#[test]
+fn materializer_creates_parent_dirs_for_project_assets() {
+    let base = mock_server(1, |request| {
+        if request.contains("GET /api/assets/asset-1/original ") {
+            (200, b"\xff\xd8\xff\xe0PROJECT-ORIGINAL".to_vec())
+        } else {
+            (404, Vec::new())
+        }
+    });
+    let config = ImmichConfig {
+        base_url: base,
+        api_key: "test-key".to_owned(),
+    };
+    let dir = temp_dir("materialize-project");
+    let entry = use_case::CatalogEntry {
+        path: dir.join("assets").join("asset-1.jpg"),
+        asset_id: "asset-1".to_owned(),
+        needs_original: true,
+        extension: "jpg".to_owned(),
+        captured_on: None,
+    };
+    assert!(!entry.path.parent().expect("Parent").exists());
+
+    let mut materializer = use_case::Materializer::new();
+    let _ = materializer.request(&config, vec![entry.clone()]);
+    assert_eq!(
+        wait_materialized(&mut materializer),
+        use_case::MaterializeResult::Ready {
+            path: entry.path.clone()
+        }
+    );
+    assert_eq!(
+        fs::read(&entry.path).expect("Bytes lesen"),
+        b"\xff\xd8\xff\xe0PROJECT-ORIGINAL".to_vec()
     );
 }
 

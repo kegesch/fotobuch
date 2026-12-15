@@ -27,6 +27,7 @@ fn state_with_photo() -> AppState {
             span: false,
             crop_center: CropCenter::default(),
             manual_frame: None,
+            immich: None,
         }],
     });
     state

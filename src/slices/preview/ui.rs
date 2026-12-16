@@ -419,11 +419,28 @@ pub fn spread_count(page_count: usize) -> usize {
     spread_indices(page_count).len()
 }
 
+/// Gehört die globale Seite (0-basierter Index) zur Sektion `section_index`?
+///
+/// Die globale SPEC-08-Paarung bleibt unverändert. In einem
+/// sektionsübergreifenden Spread gehört jede Hälfte genau einer Sektion; ein
+/// Sektionsblock zeichnet nur seine eigene Hälfte, die fremde erscheint als
+/// Platzhalter (keine doppelten Bilder oder Widget-IDs).
+#[must_use]
+pub fn page_belongs_to_section(
+    page: Option<usize>,
+    page_sections: &[usize],
+    section_index: usize,
+) -> bool {
+    page.and_then(|page_index| page_sections.get(page_index))
+        .is_some_and(|owner| *owner == section_index)
+}
+
 /// Ob ein Spread eine Seite der gegebenen Sektion enthält.
 ///
 /// Die globale SPEC-08-Paarung bleibt unverändert. Ein sektionsübergreifender
 /// Spread wird in beiden beteiligten Sektionsblöcken gezeigt, damit jede
-/// Sektion ihre eigenen Seiten darstellt und kein Sektionsblock leer bleibt.
+/// Sektion ihre eigenen Seiten darstellt und kein Sektionsblock leer bleibt;
+/// gezeichnet wird dort aber nur die jeweils eigene Seitenhälfte.
 #[must_use]
 pub fn spread_has_section(
     left: Option<usize>,
@@ -431,11 +448,9 @@ pub fn spread_has_section(
     page_sections: &[usize],
     section_index: usize,
 ) -> bool {
-    [left, right].into_iter().flatten().any(|page_index| {
-        page_sections
-            .get(page_index)
-            .is_some_and(|owner| *owner == section_index)
-    })
+    [left, right]
+        .into_iter()
+        .any(|page| page_belongs_to_section(page, page_sections, section_index))
 }
 
 /// Bildschirmgröße eines Spreads: die volle verfügbare Breite, die Höhe folgt
@@ -480,6 +495,9 @@ pub struct SpreadInteraction {
 ///
 /// `left`/`right` sind globale 0-basierte Seitenindizes aus `spread_indices`;
 /// `None` = leere Innenseite des Umschlags (Seite 1) bzw. leere letzte Seite.
+/// `active_section` ist der Sektionsblock, in dem der Spread gezeichnet wird:
+/// bei sektionsübergreifenden Spreads erscheint nur die eigene Hälfte, die
+/// fremde wird als Platzhalter gezeichnet.
 /// Ein Klick auf ein Bild (Area oder Streifen) liefert `(SectionId, PhotoId)`.
 #[must_use]
 #[allow(clippy::too_many_arguments)]
@@ -491,6 +509,7 @@ pub fn draw_spread(
     left: Option<usize>,
     right: Option<usize>,
     page_sections: &[usize],
+    active_section: usize,
     selected: Option<&(SectionId, PhotoId)>,
     swap_hint: Option<&SwapHint>,
 ) -> SpreadInteraction {
@@ -549,10 +568,18 @@ pub fn draw_spread(
         .filter(|plan| plan.pages.len() == page_sections.len());
     let page_at =
         |index: usize| -> Option<&PageLayout> { plan.and_then(|plan| plan.pages.get(index)) };
+    let active_section_id = state
+        .book
+        .sections
+        .get(active_section)
+        .map(|section| section.id.clone());
     let band: Option<&SpanPlacement> = plan.and_then(|plan| {
-        plan.spans
-            .iter()
-            .find(|span| span.spread_index == spread_index)
+        plan.spans.iter().find(|span| {
+            span.spread_index == spread_index
+                && active_section_id
+                    .as_ref()
+                    .is_some_and(|id| *id == span.section_id)
+        })
     });
 
     let previews = photo_previews(&state.book);
@@ -565,34 +592,39 @@ pub fn draw_spread(
     // Linkes Blatt (bei Seite 1 = leere Innenseite des Umschlags).
     if let Some(index) = left {
         let slot = left_slot;
-        let page = page_at(index);
-        draw_page(
-            ui,
-            settings,
-            page,
-            slot,
-            ui_state,
-            &previews,
-            band.is_some(),
-            "leere Seite",
-            swap_hint,
-        );
-        page_caption(ui, slot, index, page_sections, state);
-        if let Some(page) = page {
-            let hit = collect_interactions(
+        if page_belongs_to_section(Some(index), page_sections, active_section) {
+            let page = page_at(index);
+            draw_page(
                 ui,
-                ui_state,
                 settings,
                 page,
                 slot,
-                spread_index,
-                0,
+                ui_state,
                 &previews,
-                selected,
+                band.is_some(),
+                "leere Seite",
                 swap_hint,
             );
-            merge_interaction(&mut interaction, hit);
+            if let Some(page) = page {
+                let hit = collect_interactions(
+                    ui,
+                    ui_state,
+                    settings,
+                    page,
+                    slot,
+                    active_section,
+                    spread_index,
+                    0,
+                    &previews,
+                    selected,
+                    swap_hint,
+                );
+                merge_interaction(&mut interaction, hit);
+            }
+        } else {
+            draw_blank(ui, slot, "andere\nSektion");
         }
+        page_caption(ui, slot, index, page_sections, state);
     } else {
         draw_blank(ui, left_slot, "Innenseite\ndes Umschlags");
         // Seite 1 beginnt rechts — links bleibt bewusst leer.
@@ -601,34 +633,39 @@ pub fn draw_spread(
     // Rechtes Blatt.
     if let Some(index) = right {
         let slot = right_slot;
-        let page = page_at(index);
-        draw_page(
-            ui,
-            settings,
-            page,
-            slot,
-            ui_state,
-            &previews,
-            band.is_some(),
-            "leere Seite",
-            swap_hint,
-        );
-        page_caption(ui, slot, index, page_sections, state);
-        if let Some(page) = page {
-            let hit = collect_interactions(
+        if page_belongs_to_section(Some(index), page_sections, active_section) {
+            let page = page_at(index);
+            draw_page(
                 ui,
-                ui_state,
                 settings,
                 page,
                 slot,
-                spread_index,
-                1,
+                ui_state,
                 &previews,
-                selected,
+                band.is_some(),
+                "leere Seite",
                 swap_hint,
             );
-            merge_interaction(&mut interaction, hit);
+            if let Some(page) = page {
+                let hit = collect_interactions(
+                    ui,
+                    ui_state,
+                    settings,
+                    page,
+                    slot,
+                    active_section,
+                    spread_index,
+                    1,
+                    &previews,
+                    selected,
+                    swap_hint,
+                );
+                merge_interaction(&mut interaction, hit);
+            }
+        } else {
+            draw_blank(ui, slot, "andere\nSektion");
         }
+        page_caption(ui, slot, index, page_sections, state);
     } else {
         draw_blank(ui, right_slot, "leere\nRückseite");
     }
@@ -688,7 +725,7 @@ pub fn draw_spread(
             ui,
             ui_state,
             rect,
-            egui::Id::new(("span", spread_index)),
+            egui::Id::new(("span", active_section, spread_index)),
             &span.section_id,
             &span.photo_id,
             rect_mm,
@@ -741,6 +778,7 @@ fn collect_interactions(
     settings: &Settings,
     page: &PageLayout,
     slot: EguiRect,
+    active_section: usize,
     spread_index: usize,
     half: usize,
     previews: &HashMap<PhotoId, PhotoPreview>,
@@ -763,7 +801,7 @@ fn collect_interactions(
             ui,
             ui_state,
             rect,
-            egui::Id::new(("area", spread_index, half, area_index)),
+            egui::Id::new(("area", active_section, spread_index, half, area_index)),
             &page.section_id,
             &area.photo_id,
             rect_mm,

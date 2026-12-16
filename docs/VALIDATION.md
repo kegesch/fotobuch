@@ -143,7 +143,11 @@ Zusätzliche, headless geprüfte Invarianten (`kernel/layout.rs`,
     `(3,4)…` — Seite 1 allein **rechts**, Paarung auch über Sektionsgrenzen
     (`page_section_indices`). `PageLayout.page_index` ist die globale
     1-basierte Seitenzahl; links im Spread liegt eine gerade, rechts eine
-    ungerade Seite (Gutter zeigt zur Falz).
+    ungerade Seite (Gutter zeigt zur Falz). Ein sektionsübergreifender Spread
+    erscheint in beiden beteiligten Sektionsblöcken, aber jeder Block zeichnet
+    nur seine eigene Seitenhälfte (die fremde ist Platzhalter „andere Sektion“)
+    — sonst würden Bilder und Widget-IDs doppelt gezeichnet
+    (`section_block_draws_only_its_own_half_of_a_cross_section_spread`).
 12. **Bild mittig über der Falz:** Für jedes `plan.spans` gilt
     `rect.x < W < rect.right()` und `0 ≤ rect ≤ 2W × H`; `spread_index` ist ein
     voller Spread. Die Falz liegt in der Bildmitte (`(x + right())/2 ≈ W`), die

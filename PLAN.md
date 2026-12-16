@@ -478,8 +478,12 @@ gilt über Sektionsgrenzen hinweg (Nutzerbeschluss 2026-12-03); `preview`,
 `solve` und `export_cewe` lesen dieselbe Funktion (kein zweites Modell).
 
 - **Vorschau:** einheitliche, globale Folge von Doppelseiten mit Rahmen,
-  sichtbarer Falzlinie, Seitenzahlen + Sektionsnamen je Blatt. Kompakte
-  Sektions-Editierleiste (Kopf, Drag&Drop, `+ Sektion`) bleibt separat.
+  sichtbarer Falzlinie, Seitenzahlen + Sektionsnamen je Blatt. In einem
+  Sektionsblock wird ein sektionsübergreifender Spread nur mit der **eigenen**
+  Seitenhälfte gezeichnet; die fremde Hälfte erscheint als Platzhalter
+  („andere Sektion“), damit Bilder und Interaktions-IDs nicht doppelt
+  vorkommen. Kompakte Sektions-Editierleiste (Kopf, Drag&Drop, `+ Sektion`)
+  bleibt separat.
 - **`Photo.span`:** optionales Flag (per `#[serde(default)]` rückwärtslesbar),
   gesetzt über `Event::SpanSet` im `spans`-Slice (Toggle in den Bildoptionen).
 - **Solver:** markierte Fotos werden **einem** vollen Spread zugeordnet

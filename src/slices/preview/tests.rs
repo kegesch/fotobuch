@@ -4,8 +4,8 @@ use crate::{
         model::{Book, PhotoId, Section, SectionId},
     },
     slices::preview::ui::{
-        handle, page_count, page_section_indices, spread_count, spread_has_section, spread_indices,
-        UiState,
+        handle, page_belongs_to_section, page_count, page_section_indices, spread_count,
+        spread_has_section, spread_indices, UiState,
     },
 };
 
@@ -132,6 +132,26 @@ fn boundary_spreads_are_shown_in_both_section_blocks() {
         1
     ));
     assert!(!spread_has_section(None, None, &page_sections, 0));
+}
+
+#[test]
+fn section_block_draws_only_its_own_half_of_a_cross_section_spread() {
+    // Zwei aufeinanderfolgende Einzelseiten-Sektionen teilen sich den letzten
+    // Spread. Der leere Sektionsblock darf nur seine eigene (leere) Hälfte
+    // zeichnen; die Bilder der vorherigen Sektion erscheinen dort nicht.
+    let page_sections = vec![0, 0, 1, 1, 1, 2, 3];
+    let spreads = spread_indices(page_sections.len());
+    let last = *spreads.last().expect("mehrere Spreads");
+    assert_eq!(last, (Some(5), Some(6)), "Seiten 6 und 7 bilden Spread");
+    assert!(page_belongs_to_section(last.0, &page_sections, 2));
+    assert!(!page_belongs_to_section(last.1, &page_sections, 2));
+    assert!(!page_belongs_to_section(last.0, &page_sections, 3));
+    assert!(page_belongs_to_section(last.1, &page_sections, 3));
+
+    // Ein vollständig leerer, eigener Spread bleibt trotzdem sichtbar.
+    assert!(spread_has_section(last.0, last.1, &page_sections, 2));
+    assert!(spread_has_section(last.0, last.1, &page_sections, 3));
+    assert!(!spread_has_section(None, None, &page_sections, 3));
 }
 
 #[test]

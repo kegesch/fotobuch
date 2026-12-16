@@ -628,7 +628,8 @@ impl eframe::App for App {
 
 /// Hauptfläche: ein Block pro Sektion mit Kopf, zugehörigen Doppelseiten und
 /// Seiten-Buttons am Ende. Die SPEC-08-Paarung bleibt global; ein grenz-
-/// überschreitender Spread wird in beiden beteiligten Sektionsblöcken gezeigt.
+/// überschreitender Spread wird in beiden beteiligten Sektionsblöcken gezeigt,
+/// wobei jeder Block nur seine eigene Seitenhälfte zeichnet.
 /// Jeder Sektionskopf und jeder Spread ist eine `dnd_drop_zone` für `PathBuf`.
 /// Bildklicks und Crop-Züge werden an die Composition Root gereicht.
 fn board(
@@ -739,6 +740,7 @@ fn board(
                                                 left,
                                                 right,
                                                 &page_sections,
+                                                section_index,
                                                 selected.as_ref(),
                                                 state.swap_hint.as_ref(),
                                             )

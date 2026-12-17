@@ -255,13 +255,13 @@ impl App {
             };
             let was_dirty = self.state.layout_dirty;
             let layout_ready = matches!(event, Event::LayoutReady(_));
-            let before = if matches!(
-                event,
-                Event::Undo | Event::Redo | Event::PhotoPathUpdated { .. }
-            ) {
-                None
-            } else {
+            // Nur Events, die das Buch tatsächlich ändern können, brauchen eine
+            // Undo-Kopie. Vorher wurde bei jedem `ThumbnailReady`/`Notify` das
+            // gesamte Buch geklont und verglichen — bei vielen Bildern O(N²).
+            let before = if book_may_change(&event) {
                 Some(self.state.book.clone())
+            } else {
+                None
             };
 
             match &event {
@@ -626,6 +626,40 @@ impl eframe::App for App {
     }
 }
 
+/// Rand um den sichtbaren Bereich, in dem Spreads noch gezeichnet werden
+/// (verhindert Aufpoppen beim Scrollen, ohne alle Seiten zu rendern).
+const SPREAD_VIRTUALIZE_MARGIN: f32 = 200.0;
+
+/// Ob ein Event das `Book` ändern kann und deshalb für Undo gesichert werden
+/// muss. Undo/Redo/PhotoPathUpdated sind bewusst ausgenommen (bestehendes
+/// Verhalten); reine Status-/Thumbnail-/Layout-Events brauchen keine Kopie.
+const fn book_may_change(event: &Event) -> bool {
+    matches!(
+        event,
+        Event::ProjectNew
+            | Event::ProjectOpen(_)
+            | Event::SectionAdd(_)
+            | Event::SectionRename(..)
+            | Event::SectionRemove(_)
+            | Event::SectionMove { .. }
+            | Event::SectionPagesChanged(..)
+            | Event::PhotosAdd(..)
+            | Event::PhotoRemove(..)
+            | Event::PhotoMove { .. }
+            | Event::PhotosSwap { .. }
+            | Event::SizeSet(..)
+            | Event::SizeBulkSet(..)
+            | Event::CropCenterSet(..)
+            | Event::CropCenterReset(..)
+            | Event::FrameSet(..)
+            | Event::FrameReset(..)
+            | Event::SpanSet(..)
+            | Event::SettingsChanged(..)
+            | Event::TemplateChanged(..)
+            | Event::TemplateRemoved
+    )
+}
+
 /// Hauptfläche: ein Block pro Sektion mit Kopf, zugehörigen Doppelseiten und
 /// Seiten-Buttons am Ende. Die SPEC-08-Paarung bleibt global; ein grenz-
 /// überschreitender Spread wird in beiden beteiligten Sektionsblöcken gezeigt,
@@ -641,6 +675,16 @@ fn board(
 ) {
     let page_sections = preview::ui::page_section_indices(&state.book);
     let spreads = preview::ui::spread_indices(page_sections.len());
+    // Einmal pro Frame bauen statt einmal pro Spread: bei vielen Seiten/Bildern
+    // war das der dominierende Aufwand jedes Scroll-Frames.
+    let previews = preview::ui::PhotoPreviews::new(&state.book);
+    let frame_hit = preview::ui::begin_frame(ui.ctx(), preview_ui, &previews);
+    if let Some((section_id, photo_id, center)) = frame_hit.crop_center {
+        events.push_back(Event::CropCenterSet(section_id, photo_id, center));
+    }
+    if let Some((section_id, photo_id, frame)) = frame_hit.frame {
+        events.push_back(Event::FrameSet(section_id, photo_id, frame));
+    }
 
     ui.vertical(|ui| {
         ui.heading("Fotobuch");
@@ -657,7 +701,7 @@ fn board(
         );
         ui.separator();
 
-        egui::ScrollArea::vertical().show(ui, |ui| {
+        egui::ScrollArea::vertical().show_viewport(ui, |ui, _viewport| {
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing.y = 12.0;
 
@@ -673,8 +717,11 @@ fn board(
                         .map(|section| section.id.clone())
                 };
 
+                let mut page_start = 0usize;
                 for (section_index, section) in state.book.sections.iter().enumerate() {
                     let section_id = section.id.clone();
+                    let section_pages = usize::from(section.pages);
+                    let page_end = (page_start + section_pages).min(page_sections.len());
                     let frame = egui::Frame::group(ui.style());
                     frame.show(ui, |ui| {
                         let (_, dropped) =
@@ -709,84 +756,114 @@ fn board(
                         );
                         ui.label("Seite 1 beginnt rechts · die Falz liegt in der Seitenmitte");
 
-                        for (spread_index, &(left, right)) in spreads.iter().enumerate() {
-                            if !preview::ui::spread_has_section(
-                                left,
-                                right,
-                                &page_sections,
-                                section_index,
-                            ) {
-                                continue;
-                            }
-                            ui.push_id(
-                                ("section-spread", section.id.as_str(), spread_index),
-                                |ui| {
-                                    let left_section = section_of(left);
-                                    let right_section = section_of(right);
-                                    let mut dropped_on_right = false;
-                                    let (inner, dropped) = ui.dnd_drop_zone::<PathBuf, _>(
-                                        egui::Frame::NONE,
-                                        |ui| {
-                                            dropped_on_right = ui.input(|input| {
-                                                input.pointer.hover_pos().is_some_and(|position| {
-                                                    position.x > ui.max_rect().center().x
-                                                })
-                                            });
-                                            preview::ui::draw_spread(
+                        if page_start < page_end {
+                            let first_spread = preview::ui::spread_index_for_page(page_start);
+                            let last_spread = preview::ui::spread_index_for_page(page_end - 1);
+                            for spread_index in first_spread..=last_spread {
+                                let Some(&(left, right)) = spreads.get(spread_index) else {
+                                    continue;
+                                };
+                                if !preview::ui::spread_has_section(
+                                    left,
+                                    right,
+                                    &page_sections,
+                                    section_index,
+                                ) {
+                                    continue;
+                                }
+                                ui.push_id(
+                                    ("section-spread", section.id.as_str(), spread_index),
+                                    |ui| {
+                                        let cell_size = preview::ui::spread_cell_size(
+                                            ui.available_width(),
+                                            &state.book.settings,
+                                        );
+                                        let cell_rect = egui::Rect::from_min_size(
+                                            ui.next_widget_position(),
+                                            cell_size,
+                                        );
+                                        if !cell_rect.intersects(
+                                            ui.clip_rect().expand(SPREAD_VIRTUALIZE_MARGIN),
+                                        ) {
+                                            preview::ui::allocate_spread_placeholder(
                                                 ui,
-                                                state,
-                                                preview_ui,
-                                                spread_index,
-                                                left,
-                                                right,
-                                                &page_sections,
-                                                section_index,
-                                                selected.as_ref(),
-                                                state.swap_hint.as_ref(),
-                                            )
-                                        },
-                                    );
-                                    if let Some(click) = inner.inner.clicked {
-                                        *selected = Some(click);
-                                    }
-                                    if let Some((section_id, photo_id, center)) =
-                                        inner.inner.crop_center
-                                    {
-                                        events.push_back(Event::CropCenterSet(
-                                            section_id, photo_id, center,
-                                        ));
-                                    }
-                                    if let Some((section_id, photo_id, frame)) = inner.inner.frame {
-                                        events.push_back(Event::FrameSet(section_id, photo_id, frame));
-                                    }
-                                    if inner.inner.swap_clicked {
-                                        if let Some(hint) = &state.swap_hint {
-                                            events.push_back(Event::PhotosSwap {
-                                                section_id: hint.section_id.clone(),
-                                                first: hint.photo_id.clone(),
-                                                second: hint.partner_id.clone(),
-                                            });
+                                                &state.book.settings,
+                                            );
+                                            return;
                                         }
-                                    }
-                                    if let Some(path) = dropped {
-                                        let target = if dropped_on_right {
-                                            right_section.or(left_section)
-                                        } else {
-                                            left_section.or(right_section)
-                                        };
-                                        if let Some(section_id) = target {
-                                            events.push_back(Event::PhotosAdd(
-                                                section_id,
-                                                vec![(*path).clone()],
+                                        let left_section = section_of(left);
+                                        let right_section = section_of(right);
+                                        let mut dropped_on_right = false;
+                                        let (inner, dropped) = ui.dnd_drop_zone::<PathBuf, _>(
+                                            egui::Frame::NONE,
+                                            |ui| {
+                                                dropped_on_right = ui.input(|input| {
+                                                    input.pointer.hover_pos().is_some_and(|position| {
+                                                        position.x > ui.max_rect().center().x
+                                                    })
+                                                });
+                                                preview::ui::draw_spread(
+                                                    ui,
+                                                    state,
+                                                    preview_ui,
+                                                    &previews,
+                                                    spread_index,
+                                                    left,
+                                                    right,
+                                                    &page_sections,
+                                                    section_index,
+                                                    selected.as_ref(),
+                                                    state.swap_hint.as_ref(),
+                                                )
+                                            },
+                                        );
+                                        if let Some(click) = inner.inner.clicked {
+                                            *selected = Some(click);
+                                        }
+                                        if let Some((section_id, photo_id, center)) =
+                                            inner.inner.crop_center
+                                        {
+                                            events.push_back(Event::CropCenterSet(
+                                                section_id, photo_id, center,
                                             ));
                                         }
-                                    }
-                                },
-                            );
+                                        if let Some((section_id, photo_id, frame)) =
+                                            inner.inner.frame
+                                        {
+                                            events.push_back(Event::FrameSet(
+                                                section_id, photo_id, frame,
+                                            ));
+                                        }
+                                        if inner.inner.swap_clicked {
+                                            if let Some(hint) = &state.swap_hint {
+                                                events.push_back(Event::PhotosSwap {
+                                                    section_id: hint.section_id.clone(),
+                                                    first: hint.photo_id.clone(),
+                                                    second: hint.partner_id.clone(),
+                                                });
+                                            }
+                                        }
+                                        if let Some(path) = dropped {
+                                            let target = if dropped_on_right {
+                                                right_section.or(left_section)
+                                            } else {
+                                                left_section.or(right_section)
+                                            };
+                                            if let Some(section_id) = target {
+                                                events.push_back(Event::PhotosAdd(
+                                                    section_id,
+                                                    vec![(*path).clone()],
+                                                ));
+                                            }
+                                        }
+                                    },
+                                );
+                            }
                         }
 
                         sections::ui::page_buttons(ui, section, events);
                     });
+                    page_start += section_pages;
                 }
 
                 sections::ui::add_button(ui, state, events);

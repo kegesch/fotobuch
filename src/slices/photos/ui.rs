@@ -46,6 +46,8 @@ const HOVER_DELAY_SECONDS: f64 = 1.5;
 const MAX_PREVIEW_EDGE: f32 = 420.0;
 /// Innenabstand des Bildes in einer Kachel.
 const IMAGE_PADDING: f32 = 4.0;
+/// Obergrenze neu hochgeladener Texturen pro Frame (siehe Preview-Slice).
+const TEXTURES_PER_FRAME: usize = 16;
 
 /// Ein Bild in der Ablage. `id` ist stabil für den Thumbnail-Cache; `path` ist
 /// zugleich die Drop-Nutzlast und der Schlüssel für die „benutzt"-Markierung.
@@ -114,9 +116,26 @@ impl std::fmt::Debug for UiState {
 }
 
 impl UiState {
-    /// Wandelt neu eingetroffene Thumbnails in egui-Texturen um.
+    /// Wandelt neu eingetroffene Thumbnails in egui-Texturen um. Pro Frame
+    /// wird nur ein begrenztes Kontingent hochgeladen, damit viele gleichzeitig
+    /// fertige Thumbnails die Oberfläche nicht in einem Frame blockieren.
     pub fn ingest_textures(&mut self, ctx: &egui::Context) {
-        for (id, path, data) in self.incoming.drain(..) {
+        let incoming = std::mem::take(&mut self.incoming);
+        let library: HashSet<&Path> = self
+            .library
+            .iter()
+            .map(|entry| entry.path.as_path())
+            .collect();
+        let mut rest = Vec::new();
+        let mut budget = TEXTURES_PER_FRAME;
+        for (id, path, data) in incoming {
+            if !library.contains(path.as_path()) {
+                continue;
+            }
+            if budget == 0 {
+                rest.push((id, path, data));
+                continue;
+            }
             let image = egui::ColorImage::from_rgba_unmultiplied(
                 [data.width as usize, data.height as usize],
                 &data.rgba,
@@ -127,7 +146,12 @@ impl UiState {
                 egui::TextureOptions::LINEAR,
             );
             self.textures.insert(path, handle);
+            budget -= 1;
         }
+        if !rest.is_empty() {
+            ctx.request_repaint();
+        }
+        self.incoming = rest;
     }
 
     /// Textur für ein Bild, falls das Thumbnail schon fertig ist.
@@ -230,68 +254,79 @@ pub fn ui(ui: &mut Ui, state: &AppState, events: &mut VecDeque<Event>, ui_state:
         return;
     }
 
-    let used: HashSet<PathBuf> = state
+    let used: HashSet<&Path> = state
         .book
         .sections
         .iter()
-        .flat_map(|section| section.photos.iter().map(|photo| photo.path.clone()))
+        .flat_map(|section| section.photos.iter().map(|photo| photo.path.as_path()))
         .collect();
 
     let mut hovered = None;
-    egui::ScrollArea::vertical().show(ui, |ui| {
+    let cell_size = ui_state.cell_size;
+    let columns = columns_for(ui.available_width(), cell_size).max(1);
+    let rows = ui_state.library.len().div_ceil(columns);
+    let pointer_down = ui.input(|input| input.pointer.any_down());
+    // Nur sichtbare Zeilen zeichnen und interagieren (`show_rows`); vorher
+    // wurden bei jedem Scroll-Frame alle Kacheln und Bilder aller Seiten
+    // aufgebaut, was bei großen Ordnern zunehmend ruckelte.
+    ui.scope(|ui| {
         ui.spacing_mut().item_spacing.y = SPACING;
-        let columns = columns_for(ui.available_width(), ui_state.cell_size);
-        for row in ui_state.library.chunks(columns) {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = SPACING;
-                for entry in row {
-                    let is_used = used.contains(&entry.path);
-                    let path = entry.path.clone();
-                    let id = entry.id.clone();
-                    let texture = ui_state.textures.get(&entry.path).cloned();
-                    let drag_id = Id::new(("library", id.as_str()));
-                    let response = if quick_insert_mode {
-                        let rect =
-                            draw_cell(ui, &path, texture.as_ref(), is_used, ui_state.cell_size);
-                        let response = ui
-                            .interact(rect, drag_id, egui::Sense::click())
-                            .on_hover_cursor(egui::CursorIcon::PointingHand);
-                        if response.hovered() {
-                            ui.painter().rect_stroke(
-                                rect,
-                                4.0,
-                                egui::Stroke::new(2.0_f32, Color32::from_rgb(90, 175, 255)),
-                                egui::StrokeKind::Inside,
-                            );
-                        }
-                        if response.clicked() {
-                            super::use_case::quick_insert_into_last_section(state, events, path);
-                        }
-                        response
-                    } else {
-                        let response = ui
-                            .dnd_drag_source(drag_id, path.clone(), |ui| {
-                                draw_cell(ui, &path, texture.as_ref(), is_used, ui_state.cell_size);
-                            })
-                            .response;
-                        // Klick-Sense dauerhaft am selben `drag_id` anmelden, damit ein
-                        // Shift + Klick bereits im allerersten Frame nach dem Drücken
-                        // von Shift funktioniert (egui nutzt für Hit-Tests die
-                        // WidgetRects des vorherigen Frames).
-                        if ui.ctx().is_being_dragged(drag_id) {
+        egui::ScrollArea::vertical().show_rows(ui, cell_size, rows, |ui, row_range| {
+            ui.spacing_mut().item_spacing.x = SPACING;
+            ui.spacing_mut().item_spacing.y = SPACING;
+            for row_index in row_range {
+                let start = row_index * columns;
+                let end = (start + columns).min(ui_state.library.len());
+                ui.horizontal(|ui| {
+                    for entry in &ui_state.library[start..end] {
+                        let is_used = used.contains(entry.path.as_path());
+                        let path = entry.path.clone();
+                        let texture = ui_state.textures.get(&entry.path);
+                        let drag_id = Id::new(("library", entry.id.as_str()));
+                        let response = if quick_insert_mode {
+                            let rect = draw_cell(ui, &path, texture, is_used, cell_size);
+                            let response = ui
+                                .interact(rect, drag_id, egui::Sense::click())
+                                .on_hover_cursor(egui::CursorIcon::PointingHand);
+                            if response.hovered() {
+                                ui.painter().rect_stroke(
+                                    rect,
+                                    4.0,
+                                    egui::Stroke::new(2.0_f32, Color32::from_rgb(90, 175, 255)),
+                                    egui::StrokeKind::Inside,
+                                );
+                            }
+                            if response.clicked() {
+                                super::use_case::quick_insert_into_last_section(
+                                    state, events, path,
+                                );
+                            }
                             response
                         } else {
-                            ui.interact(response.rect, drag_id, egui::Sense::click()) | response
+                            let response = ui
+                                .dnd_drag_source(drag_id, path.clone(), |ui| {
+                                    draw_cell(ui, &path, texture, is_used, cell_size);
+                                })
+                                .response;
+                            // Klick-Sense dauerhaft am selben `drag_id` anmelden, damit ein
+                            // Shift + Klick bereits im allerersten Frame nach dem Drücken
+                            // von Shift funktioniert (egui nutzt für Hit-Tests die
+                            // WidgetRects des vorherigen Frames).
+                            if ui.ctx().is_being_dragged(drag_id) {
+                                response
+                            } else {
+                                ui.interact(response.rect, drag_id, egui::Sense::click()) | response
+                            }
+                        };
+                        // Die äußere Response deckt den künstlichen Drag-Sense über
+                        // der Kachel ab; die innere Response verliert daran den Hover.
+                        if response.hovered() && !pointer_down {
+                            hovered = Some((entry.clone(), response));
                         }
-                    };
-                    // Die äußere Response deckt den künstlichen Drag-Sense über
-                    // der Kachel ab; die innere Response verliert daran den Hover.
-                    if response.hovered() && !ui.input(|input| input.pointer.any_down()) {
-                        hovered = Some((entry.clone(), response));
                     }
-                }
-            });
-        }
+                });
+            }
+        });
     });
 
     update_hover_preview(ui, ui_state, hovered);

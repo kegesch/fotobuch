@@ -5,7 +5,7 @@ use crate::{
     },
     slices::preview::ui::{
         handle, page_belongs_to_section, page_count, page_section_indices, spread_count,
-        spread_has_section, spread_indices, UiState,
+        spread_has_section, spread_index_for_page, spread_indices, UiState,
     },
 };
 
@@ -68,6 +68,21 @@ fn spread_pairing_follows_spec_08() {
             expected,
             "Paarung bei {count} Einzelblättern"
         );
+    }
+}
+
+#[test]
+fn spread_index_for_page_matches_the_global_pairing() {
+    for count in 0..=12 {
+        let spreads = spread_indices(count);
+        for page in 0..count {
+            let spread_index = spread_index_for_page(page);
+            let (left, right) = spreads[spread_index];
+            assert!(
+                left == Some(page) || right == Some(page),
+                "Seite {page} liegt in Spread {spread_index}"
+            );
+        }
     }
 }
 

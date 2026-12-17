@@ -11,7 +11,10 @@
 //! Bewusst kein Buch-Rendering: keine Schriften im Layout, kein Beschnitt,
 //! kein CMYK (PLAN.md Kapitel 4).
 
-use std::{collections::HashMap, path::PathBuf};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+};
 
 use eframe::egui::{self, Color32, Pos2, Rect as EguiRect, Stroke, Ui, Vec2};
 
@@ -34,14 +37,19 @@ pub use crate::kernel::layout::spread_indices;
 /// UI-Zustand des `preview`-Slices (eigener Texture-Cache, kein Slice-Import).
 #[derive(Default)]
 pub struct UiState {
-    /// Texturen nach `(Foto-ID, Quellpfad)`: ein Projektwechsel oder eine
+    /// Texturen nach `Foto-ID -> Quellpfad`: ein Projektwechsel oder eine
     /// kollidierende ID aus der Ablage darf nie die Textur eines anderen Bilds
-    /// unter derselben ID weiterverwenden.
-    textures: HashMap<(PhotoId, PathBuf), egui::TextureHandle>,
+    /// unter derselben ID weiterverwenden. Die verschachtelte Map erlaubt
+    /// Lookups mit geliehenem Pfad (keine Pfad-/ID-Klone pro Frame).
+    textures: HashMap<PhotoId, HashMap<PathBuf, egui::TextureHandle>>,
     pending: Vec<(PhotoId, PathBuf, ThumbData)>,
     crop_drag: Option<CropDrag>,
     frame_drag: Option<FrameDrag>,
 }
+
+/// Obergrenze neu hochgeladener Texturen pro Frame: verhindert, dass ein
+/// Schwall frisch dekodierter Thumbnails einen einzelnen Frame blockiert.
+const TEXTURES_PER_FRAME: usize = 16;
 
 /// Transienter Zustand eines laufenden Crop-Zugs. Erst beim Loslassen wird
 /// ein Event gesendet (ein Undo-Schritt pro Zug, kein Event pro Frame).
@@ -195,9 +203,10 @@ impl FrameDrag {
 
 impl std::fmt::Debug for UiState {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let texture_count: usize = self.textures.values().map(HashMap::len).sum();
         f.debug_struct("UiState")
             .field("pending", &self.pending.len())
-            .field("textures", &self.textures.len())
+            .field("textures", &texture_count)
             .field("crop_drag", &self.crop_drag)
             .field("frame_drag", &self.frame_drag)
             .finish_non_exhaustive()
@@ -216,8 +225,25 @@ impl UiState {
         self.pending.len()
     }
 
-    fn ingest(&mut self, ctx: &egui::Context) {
-        for (id, path, data) in self.pending.drain(..) {
+    fn ingest(&mut self, ctx: &egui::Context, previews: &PhotoPreviews<'_>) {
+        let pending = std::mem::take(&mut self.pending);
+        let mut rest = Vec::new();
+        let mut budget = TEXTURES_PER_FRAME;
+        for (id, path, data) in pending {
+            // Nur Bilder, die im aktuellen Buch stehen, brauchen eine
+            // Vorschau-Textur. Die Ablage bekommt ihre Texturen vom
+            // `photos`-Slice; doppelte Uploads für reine Bibliotheksbilder
+            // kosteten auf schwachen Geräten spürbar GPU-Speicher und Zeit.
+            let wanted = previews
+                .get(&id)
+                .is_some_and(|preview| preview.path == path.as_path());
+            if !wanted {
+                continue;
+            }
+            if budget == 0 {
+                rest.push((id, path, data));
+                continue;
+            }
             let image = egui::ColorImage::from_rgba_unmultiplied(
                 [data.width as usize, data.height as usize],
                 &data.rgba,
@@ -227,8 +253,17 @@ impl UiState {
                 image,
                 egui::TextureOptions::LINEAR,
             );
-            self.textures.insert((id, path), texture);
+            self.textures.entry(id).or_default().insert(path, texture);
+            budget -= 1;
         }
+        if !rest.is_empty() {
+            ctx.request_repaint();
+        }
+        self.pending = rest;
+    }
+
+    fn texture(&self, id: &PhotoId, path: &Path) -> Option<&egui::TextureHandle> {
+        self.textures.get(id)?.get(path)
     }
 
     /// Verwirft alle Bild-Texturen und ausstehenden Thumbnails nach einem
@@ -372,32 +407,49 @@ impl ImageOrientation {
     }
 }
 
-/// Vorschau-Metadaten eines Fotos. Einmal pro Spread aufgebaut, damit die
-/// Vorschau nicht für jeden Rahmen erneut durch alle Sektionen laufen muss.
-#[derive(Clone)]
-struct PhotoPreview {
-    path: PathBuf,
+/// Vorschau-Metadaten eines Fotos. Einmal pro Board-Frame aufgebaut, damit
+/// die Vorschau nicht für jeden Spread erneut durch alle Sektionen läuft und
+/// keine Pfade geklont werden müssen.
+#[derive(Clone, Copy, Debug)]
+struct PhotoPreview<'a> {
+    path: &'a Path,
     orientation: ImageOrientation,
     source_aspect: f64,
     crop_center: CropCenter,
 }
 
-fn photo_previews(book: &Book) -> HashMap<PhotoId, PhotoPreview> {
-    book.sections
-        .iter()
-        .flat_map(|section| &section.photos)
-        .map(|photo| {
-            (
-                photo.id.clone(),
-                PhotoPreview {
-                    path: photo.path.clone(),
-                    orientation: ImageOrientation::from_photo(photo),
-                    source_aspect: photo.aspect_ratio(),
-                    crop_center: photo.crop_center,
-                },
-            )
-        })
-        .collect()
+/// Geliehene Vorschau-Metadaten aller Fotos im Buch. Wird pro Frame einmal in
+/// der Composition Root gebaut und an alle sichtbaren Spreads weitergereicht.
+#[derive(Debug)]
+pub struct PhotoPreviews<'a> {
+    previews: HashMap<&'a PhotoId, PhotoPreview<'a>>,
+}
+
+impl<'a> PhotoPreviews<'a> {
+    #[must_use]
+    pub fn new(book: &'a Book) -> Self {
+        let previews = book
+            .sections
+            .iter()
+            .flat_map(|section| &section.photos)
+            .map(|photo| {
+                (
+                    &photo.id,
+                    PhotoPreview {
+                        path: photo.path.as_path(),
+                        orientation: ImageOrientation::from_photo(photo),
+                        source_aspect: photo.aspect_ratio(),
+                        crop_center: photo.crop_center,
+                    },
+                )
+            })
+            .collect();
+        Self { previews }
+    }
+
+    fn get(&self, id: &PhotoId) -> Option<&PhotoPreview<'a>> {
+        self.previews.get(id)
+    }
 }
 
 /// Globaler Seitenindex (0-basiert) -> Index in `Book.sections`.
@@ -499,12 +551,15 @@ pub struct SpreadInteraction {
 /// bei sektionsübergreifenden Spreads erscheint nur die eigene Hälfte, die
 /// fremde wird als Platzhalter gezeichnet.
 /// Ein Klick auf ein Bild (Area oder Streifen) liefert `(SectionId, PhotoId)`.
+/// `previews` wird von `begin_frame`/der Composition Root einmal pro Frame
+/// gebaut und hier nur gelesen.
 #[must_use]
 #[allow(clippy::too_many_arguments)]
 pub fn draw_spread(
     ui: &mut Ui,
     state: &AppState,
     ui_state: &mut UiState,
+    previews: &PhotoPreviews<'_>,
     spread_index: usize,
     left: Option<usize>,
     right: Option<usize>,
@@ -513,20 +568,13 @@ pub fn draw_spread(
     selected: Option<&(SectionId, PhotoId)>,
     swap_hint: Option<&SwapHint>,
 ) -> SpreadInteraction {
-    ui_state.ingest(ui.ctx());
-    let crop_release = ui_state.advance_crop_drag(ui.ctx());
-    let frame_release = ui_state.advance_frame_drag(ui.ctx());
-    if ui_state.frame_drag.is_some() {
-        ui.ctx().request_repaint();
-    }
-
     let settings = &state.book.settings;
     let aspect = (settings.page_width_mm / settings.page_height_mm).max(0.2);
     let size = spread_size(ui.available_width(), aspect);
     let spread_w = size.x;
     let page_size = Vec2::new(spread_w / 2.0, size.y);
-    let label_h = 18.0;
-    let caption_h = 30.0;
+    let label_h = LABEL_H;
+    let caption_h = CAPTION_H;
     let cell_size = Vec2::new(spread_w, page_size.y + label_h + caption_h);
 
     let (cell, _) = ui.allocate_exact_size(cell_size, egui::Sense::hover());
@@ -582,12 +630,7 @@ pub fn draw_spread(
         })
     });
 
-    let previews = photo_previews(&state.book);
-    let mut interaction = SpreadInteraction {
-        crop_center: crop_release,
-        frame: frame_release,
-        ..SpreadInteraction::default()
-    };
+    let mut interaction = SpreadInteraction::default();
 
     // Linkes Blatt (bei Seite 1 = leere Innenseite des Umschlags).
     if let Some(index) = left {
@@ -600,7 +643,7 @@ pub fn draw_spread(
                 page,
                 slot,
                 ui_state,
-                &previews,
+                previews,
                 band.is_some(),
                 "leere Seite",
                 swap_hint,
@@ -615,7 +658,7 @@ pub fn draw_spread(
                     active_section,
                     spread_index,
                     0,
-                    &previews,
+                    previews,
                     selected,
                     swap_hint,
                 );
@@ -641,7 +684,7 @@ pub fn draw_spread(
                 page,
                 slot,
                 ui_state,
-                &previews,
+                previews,
                 band.is_some(),
                 "leere Seite",
                 swap_hint,
@@ -656,7 +699,7 @@ pub fn draw_spread(
                     active_section,
                     spread_index,
                     1,
-                    &previews,
+                    previews,
                     selected,
                     swap_hint,
                 );
@@ -706,7 +749,7 @@ pub fn draw_spread(
             pages_top + Vec2::new(as_f32(rect_mm.x * sx), as_f32(rect_mm.y * sy)),
             Vec2::new(as_f32(rect_mm.w * sx), as_f32(rect_mm.h * sy)),
         );
-        draw_band(ui, span, rect_mm, rect, ui_state, &previews);
+        draw_band(ui, span, rect_mm, rect, ui_state, previews);
         let margin = settings.margin_mm.max(0.0);
         let bounds_mm = Rect::new(
             margin,
@@ -753,6 +796,62 @@ fn merge_interaction(target: &mut SpreadInteraction, hit: SpreadInteraction) {
     target.swap_clicked |= hit.swap_clicked;
 }
 
+/// Höhe der Kopfzeile über und der Seitenunterschrift unter einem Spread.
+const LABEL_H: f32 = 18.0;
+const CAPTION_H: f32 = 30.0;
+
+/// Bildschirmgröße einer Spread-Zelle inklusive Kopf- und Unterschriftszeile.
+///
+/// Die Composition Root nutzt sie, um nicht sichtbare Spreads nur als leeren
+/// Platz zu reservieren (Virtualisierung beim Scrollen).
+#[must_use]
+pub fn spread_cell_size(available_width: f32, settings: &Settings) -> Vec2 {
+    let aspect = (settings.page_width_mm / settings.page_height_mm).max(0.2);
+    let size = spread_size(available_width, aspect);
+    Vec2::new(size.x, size.y / 2.0 + LABEL_H + CAPTION_H)
+}
+
+/// Reserviert den Platz eines nicht sichtbaren Spreads, ohne Bilder,
+/// Interaktionen oder Text zu erzeugen. Die Scroll-Höhe bleibt dadurch gleich.
+pub fn allocate_spread_placeholder(ui: &mut Ui, settings: &Settings) {
+    let cell_size = spread_cell_size(ui.available_width(), settings);
+    let _ = ui.allocate_exact_size(cell_size, egui::Sense::hover());
+}
+
+/// Verarbeitet frame-globale Vorschau-Aufgaben genau einmal pro Board-Frame:
+/// Texturen hochladen sowie laufende Crop-/Rahmen-Züge fortschreiben.
+///
+/// Vorher hing das an jedem einzelnen `draw_spread` — bei virtualisierten,
+/// komplett übersprungenen Spreads gingen Loslass-Events sonst verloren.
+pub fn begin_frame(
+    ctx: &egui::Context,
+    ui_state: &mut UiState,
+    previews: &PhotoPreviews<'_>,
+) -> SpreadInteraction {
+    ui_state.ingest(ctx, previews);
+    let crop_release = ui_state.advance_crop_drag(ctx);
+    let frame_release = ui_state.advance_frame_drag(ctx);
+    if ui_state.frame_drag.is_some() {
+        ctx.request_repaint();
+    }
+    SpreadInteraction {
+        crop_center: crop_release,
+        frame: frame_release,
+        ..SpreadInteraction::default()
+    }
+}
+
+/// Globaler Spread-Index, in dem die 0-basierte Seite liegt (SPEC-08:
+/// Seite 1 allein rechts, danach (2,3), (4,5), …).
+#[must_use]
+pub const fn spread_index_for_page(page: usize) -> usize {
+    if page == 0 {
+        0
+    } else {
+        page.div_ceil(2)
+    }
+}
+
 /// Seitenzahl + Sektionsname unter einem Blatt. Bei sektionsübergreifenden
 /// Spreads stehen links/rechts unterschiedliche Namen — die Grenze ist damit
 /// direkt sichtbar.
@@ -781,7 +880,7 @@ fn collect_interactions(
     active_section: usize,
     spread_index: usize,
     half: usize,
-    previews: &HashMap<PhotoId, PhotoPreview>,
+    previews: &PhotoPreviews<'_>,
     selected: Option<&(SectionId, PhotoId)>,
     swap_hint: Option<&SwapHint>,
 ) -> SpreadInteraction {
@@ -826,7 +925,7 @@ fn collect_interaction(
     section_id: &SectionId,
     photo_id: &PhotoId,
     rect_mm: Rect,
-    preview: Option<&PhotoPreview>,
+    preview: Option<&PhotoPreview<'_>>,
     context: FrameContext,
     selected: Option<&(SectionId, PhotoId)>,
     swap_hint: Option<&SwapHint>,
@@ -860,22 +959,27 @@ fn collect_interaction(
         ui.interact(rect, id, egui::Sense::click_and_drag())
     };
     if let Some(photo) = preview {
-        let hint = if resizing {
-            "Rahmen wird verändert".to_owned()
-        } else if selected_here {
-            format!(
-                "{} · Ziehen verschiebt den Ausschnitt; blaue Griffe ändern den Rahmen",
-                photo.orientation.label()
-            )
-        } else if movable {
-            format!(
-                "{} · Ziehen, um den Bildausschnitt zu verschieben",
-                photo.orientation.label()
-            )
-        } else {
-            photo.orientation.label().to_owned()
-        };
-        response = response.on_hover_text(hint);
+        // Text erst im Hover-Fall bauen: der Tooltip wird bei jedem sichtbaren
+        // Bild jeden Frame registriert, formatiert aber nur bei Bedarf.
+        response = response.on_hover_ui(|ui| {
+            let hint = if resizing {
+                "Rahmen wird verändert".to_owned()
+            } else if selected_here {
+                format!(
+                    "{} · Ziehen verschiebt den Ausschnitt; blaue Griffe ändern den Rahmen",
+                    photo.orientation.label()
+                )
+            } else if movable {
+                format!(
+                    "{} · Ziehen, um den Bildausschnitt zu verschieben",
+                    photo.orientation.label()
+                )
+            } else {
+                photo.orientation.label().to_owned()
+            };
+            ui.set_max_width(ui.spacing().tooltip_width);
+            ui.add(egui::Label::new(hint));
+        });
     }
     if movable && !pointer_over_control && !resizing {
         response = response.on_hover_cursor(egui::CursorIcon::Grab);
@@ -1058,7 +1162,7 @@ fn draw_page(
     page: Option<&PageLayout>,
     slot: EguiRect,
     ui_state: &UiState,
-    previews: &HashMap<PhotoId, PhotoPreview>,
+    previews: &PhotoPreviews<'_>,
     suppress_empty: bool,
     blank_label: &str,
     swap_hint: Option<&SwapHint>,
@@ -1094,10 +1198,7 @@ fn draw_page(
             continue;
         };
         let center = ui_state.shown_center(preview.crop_center, &area.photo_id);
-        if let Some(texture) = ui_state
-            .textures
-            .get(&(area.photo_id.clone(), preview.path.clone()))
-        {
+        if let Some(texture) = ui_state.texture(&area.photo_id, preview.path) {
             // Kein Strecken: derselbe nicht-destruktive `<cutout>`-Viewport
             // wie im Export (SPEC-11/19), nur mit verschobenem Mittelpunkt.
             let uv = positioned_crop_uv(rect_mm, preview.source_aspect, center);
@@ -1177,17 +1278,14 @@ fn draw_band(
     rect_mm: Rect,
     rect: EguiRect,
     ui_state: &UiState,
-    previews: &HashMap<PhotoId, PhotoPreview>,
+    previews: &PhotoPreviews<'_>,
 ) {
     let painter = ui.painter();
     let Some(preview) = previews.get(&span.photo_id) else {
         return;
     };
     let center = ui_state.shown_center(preview.crop_center, &span.photo_id);
-    if let Some(texture) = ui_state
-        .textures
-        .get(&(span.photo_id.clone(), preview.path.clone()))
-    {
+    if let Some(texture) = ui_state.texture(&span.photo_id, preview.path) {
         let uv = positioned_crop_uv(rect_mm, preview.source_aspect, center);
         let uv_rect = EguiRect::from_min_max(
             Pos2::new(as_f32(uv.x), as_f32(uv.y)),

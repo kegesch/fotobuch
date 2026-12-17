@@ -66,8 +66,9 @@ pub struct ThumbLoader {
     /// Schon bearbeitete `(ID, Pfad)`-Paare: verhindert, dass der
     /// Frame-laufende Aufruf von `request_thumbnails` bei Cache-Treffern jeden
     /// Frame ein Ergebnis erzeugt. Gleiche IDs mit anderem Pfad dürfen erneut
-    /// angefordert werden.
-    seen: HashSet<(PhotoId, PathBuf)>,
+    /// angefordert werden. Verschachtelt, damit Lookups ohne Klone von ID/Pfad
+    /// funktionieren (der Aufruf läuft jeden Frame).
+    seen: HashMap<PhotoId, HashSet<PathBuf>>,
     /// Abholbereite Ergebnisse für den Hauptthread.
     ready: VecDeque<ThumbResult>,
 }
@@ -102,32 +103,46 @@ impl ThumbLoader {
             cache_dir,
             cache: HashMap::new(),
             waiting: HashMap::new(),
-            seen: HashSet::new(),
+            seen: HashMap::new(),
             ready: VecDeque::new(),
         }
     }
 
     /// Fordert ein Thumbnail an. Pro `(id)` genau eine Auslieferung; pro Pfad
     /// genau **ein** Decode-Auftrag. Weitere IDs hängen am selben Ergebnis.
+    /// Bequemlichkeits-Wrapper mit Besitzrechten (Tests); die UI nutzt
+    /// `request_ref`, um pro Frame keine Schlüssel zu klonen.
+    #[allow(clippy::needless_pass_by_value)]
     pub fn request(&mut self, id: PhotoId, path: PathBuf) {
-        if !self.seen.insert((id.clone(), path.clone())) {
+        self.request_ref(&id, &path);
+    }
+
+    /// Wie `request`, aber mit geliehenen Schlüsseln: bereits gesehene Paare
+    /// werden ohne jeden Klon erkannt. Wird vom frame-laufenden
+    /// `request_thumbnails` genutzt.
+    pub fn request_ref(&mut self, id: &PhotoId, path: &Path) {
+        if self.seen.get(id).is_some_and(|paths| paths.contains(path)) {
             return;
         }
-        if let Some(data) = self.cache.get(&path) {
+        self.seen
+            .entry(id.clone())
+            .or_default()
+            .insert(path.to_path_buf());
+        if let Some(data) = self.cache.get(path) {
             self.ready.push_back(ThumbResult {
-                id,
-                path,
+                id: id.clone(),
+                path: path.to_path_buf(),
                 data: data.clone(),
             });
             return;
         }
-        if let Some(ids) = self.waiting.get_mut(&path) {
-            ids.push(id);
+        if let Some(ids) = self.waiting.get_mut(path) {
+            ids.push(id.clone());
             return;
         }
-        self.waiting.insert(path.clone(), vec![id]);
+        self.waiting.insert(path.to_path_buf(), vec![id.clone()]);
         let _ = self.jobs_tx.send(Job {
-            path,
+            path: path.to_path_buf(),
             cache_dir: self.cache_dir.clone(),
         });
     }

@@ -264,22 +264,43 @@ pub const fn immich_sources(ui: &UiState) -> &HashMap<PathBuf, ImmichRef> {
 
 /// Ergänzt die Ablage um alle Pfade, die im Buch bereits einer Sektion
 /// zugeordnet sind. Idempotent (Pfad-Dedupe), wird jeden Frame aufgerufen.
+///
+/// Prüft gegen einen Pfad-Index statt die gesamte Ablage pro Buchfoto linear
+/// zu durchsuchen (das war bei vielen Bildern O(Buch × Ablage) pro Frame).
 pub fn sync_used(ui: &mut UiState, state: &AppState) {
-    let used: Vec<PathBuf> = state
-        .book
-        .sections
-        .iter()
-        .flat_map(|section| {
-            section
-                .photos
-                .iter()
+    let missing: Vec<PathBuf> = {
+        let existing: HashSet<&Path> = ui
+            .library
+            .iter()
+            .map(|entry| entry.path.as_path())
+            .collect();
+        let mut seen: HashSet<&Path> = HashSet::new();
+        let mut missing = Vec::new();
+        for section in &state.book.sections {
+            for photo in &section.photos {
                 // Noch nicht nachgeladene Immich-Bilder erscheinen erst in der
                 // Ablage, wenn ihre lokale Datei bereitsteht (kein Fehler-Thumb).
-                .filter(|photo| photo.immich.is_none() || photo.path.is_file())
-                .map(|photo| photo.path.clone())
-        })
-        .collect();
-    add_paths(ui, &used, false);
+                if photo.immich.is_some() && !photo.path.is_file() {
+                    continue;
+                }
+                let path = photo.path.as_path();
+                if existing.contains(path) || !seen.insert(path) {
+                    continue;
+                }
+                missing.push(path.to_path_buf());
+            }
+        }
+        missing
+    };
+    for path in missing {
+        ui.library.push(LibraryEntry {
+            id: next_id(),
+            path,
+            captured_on: None,
+            capture_date_loaded: false,
+            in_source: false,
+        });
+    }
 }
 
 /// Öffnet einen Ordner: die Ablage wird durch alle Bilddateien dieses Ordners
@@ -345,14 +366,29 @@ pub fn source_photos(ui: &mut UiState) -> Vec<AutoSourcePhoto> {
 }
 
 /// Fügt Pfade mit einer stabilen Thumbnail-ID in die Ablage ein, ohne Duplikate.
+/// Nutzt einen Pfad-Index, damit große Ordner nicht quadratisch laden.
 fn add_paths(ui: &mut UiState, paths: &[PathBuf], in_source: bool) {
-    for path in paths {
-        if ui.library.iter().any(|entry| entry.path == *path) {
-            continue;
+    let to_add: Vec<&Path> = {
+        let existing: HashSet<&Path> = ui
+            .library
+            .iter()
+            .map(|entry| entry.path.as_path())
+            .collect();
+        let mut seen: HashSet<&Path> = HashSet::new();
+        let mut to_add = Vec::new();
+        for path in paths {
+            let borrowed = path.as_path();
+            if existing.contains(borrowed) || !seen.insert(borrowed) {
+                continue;
+            }
+            to_add.push(borrowed);
         }
+        to_add
+    };
+    for path in to_add {
         ui.library.push(LibraryEntry {
             id: next_id(),
-            path: path.clone(),
+            path: path.to_path_buf(),
             captured_on: None,
             capture_date_loaded: false,
             in_source,
@@ -390,16 +426,11 @@ pub fn request_thumbnails(state: &AppState, ui: &mut UiState) {
             if photo.immich.is_some() && !photo.path.is_file() {
                 continue;
             }
-            ui.loader.request(photo.id.clone(), photo.path.clone());
+            ui.loader.request_ref(&photo.id, &photo.path);
         }
     }
-    let library: Vec<(PhotoId, PathBuf)> = ui
-        .library
-        .iter()
-        .map(|entry| (entry.id.clone(), entry.path.clone()))
-        .collect();
-    for (id, path) in library {
-        ui.loader.request(id, path);
+    for entry in &ui.library {
+        ui.loader.request_ref(&entry.id, &entry.path);
     }
 }
 
